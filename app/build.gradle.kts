@@ -92,8 +92,8 @@ dependencies {
     // Embedded Termux PTY Terminal (vendored from termux/termux-app v0.118.3)
     implementation(project(":terminal-view"))
 
-    // Native Code Editor: Rosemoe/sora-editor (0.24.7)
-    implementation(platform("io.github.rosemoe:editor-bom:0.24.7"))
+    // Native Code Editor: Rosemoe/sora-editor (0.24.4)
+    implementation(platform("io.github.rosemoe:editor-bom:0.24.4"))
     implementation("io.github.rosemoe:editor")
 
     // OAuth 2.0 PKCE via Custom Tabs: openid/appauth-android

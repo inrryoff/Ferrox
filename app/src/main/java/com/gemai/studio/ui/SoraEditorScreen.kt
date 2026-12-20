@@ -67,7 +67,7 @@ private fun applyCarbonScheme(editor: CodeEditor) {
     scheme.setColor(EditorColorScheme.SELECTION_HANDLE, AndroidColor.parseColor("#10B981"))
     scheme.setColor(EditorColorScheme.SELECTED_TEXT_BACKGROUND, AndroidColor.parseColor("#1E3A5F"))
     scheme.setColor(EditorColorScheme.KEYWORD, AndroidColor.parseColor("#22D3EE"))
-    scheme.setColor(EditorColorScheme.STRING, AndroidColor.parseColor("#34D399"))
+    scheme.setColor(EditorColorScheme.LITERAL, AndroidColor.parseColor("#34D399"))
     scheme.setColor(EditorColorScheme.COMMENT, AndroidColor.parseColor("#64748B"))
     scheme.setColor(EditorColorScheme.LINE_DIVIDER, AndroidColor.parseColor("#232A38"))
     scheme.setColor(EditorColorScheme.BLOCK_LINE, AndroidColor.parseColor("#1E293B"))

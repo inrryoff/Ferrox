@@ -2,7 +2,7 @@
 
 O **GemAi Studio (v0.0.1-beta)** integra diretamente no APK final as seguintes bibliotecas open source (sem telemetria e sem trocar de aplicativo):
 
-1. **Rosemoe/sora-editor** (`io.github.rosemoe:editor:0.24.7`)
+1. **Rosemoe/sora-editor** (`io.github.rosemoe:editor:0.24.4`)
    - Repositorio: https://github.com/Rosemoe/sora-editor
    - Licenca: LGPL-2.1
 

@@ -4,7 +4,7 @@ IDE mobile nativa em **Rust (`libgemai_core.so`) + Kotlin / Jetpack Compose** pa
 
 ## Modulos Integrados no APK
 - **Core / IA / Diff / Arquivos (Rust):** cliente HTTPS da API do Gemini (Interactions API com `list_files`, `read_file`, `write_file`, `run_command`), contagem de tokens, diff unificado, `tar`/`zip`/`unzip`/`gzip`/`sha256sum`/`grep` e coringas `*` / `?`.
-- **Editor de Codigo (`Rosemoe/sora-editor 0.24.7`):** editor nativo com numeracao de linhas, desfazer/refazer, barra de simbolos, diff em Rust antes de salvar, envio ao Chat com estimativa de tokens e Preview HTML.
+- **Editor de Codigo (`Rosemoe/sora-editor 0.24.4`):** editor nativo com numeracao de linhas, desfazer/refazer, barra de simbolos, diff em Rust antes de salvar, envio ao Chat com estimativa de tokens e Preview HTML.
 - **Terminal Embutido (`termux/termux-app v0.118.3`):** `TerminalView` + `TerminalSession` + PTY real (`libtermux.so`) rodando dentro do app com barra de teclas (`ESC`, `TAB`, `CTRL`, `ALT`, setas, `*`, `|`, `&&`, `>`) + alternancia interna **PTY / Rust** para comandos de compactacao.
 - **Markdown Viewer (`noties/markwon 4.6.2`):** GFM nativo (tabelas, riscado, checklists, citacoes) + cartoes de codigo com botoes **Preview**, **Editor**, **Salvar** e **Copiar**.
 - **Secrets & OAuth (`Android Keystore AES-256-GCM` + `openid/appauth-android 0.11.1`):** cofre cifrado por hardware + OAuth 2.0 PKCE em Custom Tabs (sem segredos no codigo).
