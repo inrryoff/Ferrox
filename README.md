@@ -1,6 +1,6 @@
 # GemAi Studio — `v0.0.1-beta`
 
-IDE mobile nativa em **Rust (`libgemai_core.so`) + Kotlin / Jetpack Compose** para **Android 7.0 (API 24) ate Android 15 (`compileSdk 35` / `targetSdk 35`)**, integrando bibliotecas open source **diretamente dentro do APK** — sem rastreadores e sem ficar pulando entre aplicativos.
+IDE mobile nativa em **Rust (`libgemai_core.so`) + Kotlin / Jetpack Compose** para **Android 7.0 (API 24) ate Android 17 (`compileSdk 36` / `targetSdk 36`)**, integrando bibliotecas open source **diretamente dentro do APK** — sem rastreadores e sem ficar pulando entre aplicativos.
 
 ## Modulos Integrados no APK
 - **Core / IA / Diff / Arquivos (Rust):** cliente HTTPS da API do Gemini (Interactions API com `list_files`, `read_file`, `write_file`, `run_command`), contagem de tokens, diff unificado, `tar`/`zip`/`unzip`/`gzip`/`sha256sum`/`grep` e coringas `*` / `?`.
