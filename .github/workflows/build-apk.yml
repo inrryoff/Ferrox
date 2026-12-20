@@ -1,4 +1,4 @@
-name: Build GemAi-Studio.apk (Rust + Kotlin)
+name: Build GemAi-Studio.apk (v0.0.1-beta)
 
 on:
   push:
@@ -26,6 +26,9 @@ jobs:
       - name: Install NDK r27c & Android 16/17 build platform
         run: sdkmanager "ndk;27.2.12479018" "platforms;android-36" "build-tools;36.0.0"
 
+      - name: Fetch open-source Termux terminal modules (v0.118.3)
+        run: bash scripts/fetch-termux.sh
+
       - name: Set up Rust toolchain for Android
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -50,6 +53,7 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
+          GITHUB_OAUTH_CLIENT_ID: ${{ secrets.GITHUB_OAUTH_CLIENT_ID }}
         run: gradle --no-daemon assembleDebug
 
       - name: Rename APK output

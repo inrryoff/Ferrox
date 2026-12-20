@@ -1,29 +1,28 @@
-# GemAi-Studio (Rust + Kotlin/JNI — Android 7 até 17)
+# GemAi Studio — `v0.0.1-beta`
 
-Aplicativo Android focado em programação: motor principal escrito em **Rust** (`libgemai_core.so`) para desempenho leve e seguro em celulares modestos, com camada fina em **Kotlin/Jetpack Compose** apenas para UI, Keystore AES-256-GCM, seletor SAF e Credential Manager (Google OAuth).
+IDE mobile nativa em **Rust (`libgemai_core.so`) + Kotlin / Jetpack Compose** para **Android 7.0 (API 24) ate Android 17 (`compileSdk 36` / `targetSdk 36`)**, integrando bibliotecas open source **diretamente dentro do APK** — sem rastreadores e sem ficar pulando entre aplicativos.
 
-## Compatibilidade de SDK
+## Modulos Integrados no APK
+- **Core / IA / Diff / Arquivos (Rust):** cliente HTTPS da API do Gemini (Interactions API com `list_files`, `read_file`, `write_file`, `run_command`), contagem de tokens, diff unificado, `tar`/`zip`/`unzip`/`gzip`/`sha256sum`/`grep` e coringas `*` / `?`.
+- **Editor de Codigo (`Rosemoe/sora-editor 0.24.7`):** editor nativo com numeracao de linhas, desfazer/refazer, barra de simbolos, diff em Rust antes de salvar, envio ao Chat com estimativa de tokens e Preview HTML.
+- **Terminal Embutido (`termux/termux-app v0.118.3`):** `TerminalView` + `TerminalSession` + PTY real (`libtermux.so`) rodando dentro do app com barra de teclas (`ESC`, `TAB`, `CTRL`, `ALT`, setas, `*`, `|`, `&&`, `>`) + alternancia interna **PTY / Rust** para comandos de compactacao.
+- **Markdown Viewer (`noties/markwon 4.6.2`):** GFM nativo (tabelas, riscado, checklists, citacoes) + cartoes de codigo com botoes **Preview**, **Editor**, **Salvar** e **Copiar**.
+- **Secrets & OAuth (`Android Keystore AES-256-GCM` + `openid/appauth-android 0.11.1`):** cofre cifrado por hardware + OAuth 2.0 PKCE em Custom Tabs (sem segredos no codigo).
 
-- **minSdk = 24** (Android 7.0 Nougat)
-- **compileSdk / targetSdk = 36** (pronto para Android 16/17; quando o SDK 37 estiver estável no runner do GitHub, basta subir `compileSdk = 37` / `targetSdk = 37`)
+## Permissoes (minimo privilegio)
+- `INTERNET`: chamadas HTTPS a API do Gemini e fluxos OAuth.
+- Armazenamento via **Storage Access Framework** (`OpenDocument` / `OpenDocumentTree`) — sem `MANAGE_EXTERNAL_STORAGE` e com `allowBackup="false"`.
 
-## O que roda em Rust (`rust-core/src/lib.rs`)
+## Build no GitHub Actions
+1. Configure em *Settings -> Secrets and variables -> Actions*:
+   - `GEMINI_API_KEY` (opcional — tambem configuravel no Cofre do app)
+   - `GOOGLE_WEB_CLIENT_ID` (opcional — login Google)
+   - `GITHUB_OAUTH_CLIENT_ID` (opcional — OAuth PKCE GitHub)
+2. Faca push para `main`. O workflow `.github/workflows/build-apk.yml` baixa automaticamente `termux-app v0.118.3` (`scripts/fetch-termux.sh`), compila o Rust (`arm64-v8a` e `armeabi-v7a`) e gera o artifact **`GemAi-Studio.apk`**.
 
-- Terminal sandbox com comandos nativos sem depender de binários externos: `tar`, `zip`, `unzip`, `gzip`, `gunzip`, `ls`, `cat`, `head`, `tail`, `wc`, `grep`, `find`, `cp`, `mv`, `rm`, `mkdir`, `touch`, `sha256sum`, `echo`, `env`.
-- Confinamento estrito ao workspace do app + bloqueio de symlinks e limite de 25 MB na extração (proteção contra Zip Slip e zip bomb).
-- Cliente HTTPS `ureq` + `rustls` para a API Gemini Interactions.
-
-## O que fica em Kotlin
-
-- `MainActivity.kt`: 4 abas (Chat, Terminal, Arquivos, Cofre).
-- `SecurityVault.kt`: cofre AES-256-GCM no Android Keystore (API 24+).
-- `GoogleAuthHelper.kt`: login Google via Credential Manager (requer `GOOGLE_WEB_CLIENT_ID`).
-- Zero trackers, zero anúncios, `allowBackup="false"`, cleartext HTTP desabilitado.
-
-## Como compilar o APK
-
-1. Crie um repositório vazio no GitHub (`GemAi-Studio`).
-2. *(Opcional)* Adicione em **Settings → Secrets → Actions**:
-   - `GEMINI_API_KEY`
-   - `GOOGLE_WEB_CLIENT_ID`
-3. Envie o projeto para a branch `main`. A workflow **Build GemAi-Studio.apk (Rust + Kotlin)** gera `libgemai_core.so` (`arm64-v8a` e `armeabi-v7a`) e publica **`GemAi-Studio.apk`** em **Actions → Artifacts**.
+## Build local (opcional)
+```bash
+bash scripts/fetch-termux.sh
+cd rust-core && cargo ndk -t arm64-v8a -o ../app/src/main/jniLibs build --release && cd ..
+gradle assembleDebug
+```

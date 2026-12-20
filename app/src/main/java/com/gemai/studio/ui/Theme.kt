@@ -35,7 +35,7 @@ private val Scheme = darkColorScheme(
 )
 
 private val AppType = Typography(
-    titleLarge = TextStyle(fontWeight = FontWeight.Bold, fontSize = 19.sp, color = TextPrimary),
+    titleLarge = TextStyle(fontWeight = FontWeight.Bold, fontSize = 18.sp, color = TextPrimary),
     titleMedium = TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary),
     bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, color = TextPrimary),
     bodySmall = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, color = TextSecondary),

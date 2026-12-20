@@ -1,13 +1,10 @@
-*.iml
-.gradle/
 local.properties
-.idea/
+.gradle/
 build/
 app/build/
 app/src/main/jniLibs/
 rust-core/target/
-.DS_Store
+third_party/
 *.apk
-*.aab
 *.jks
 *.keystore

@@ -11,10 +11,6 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/**
- * Hardware-backed AES-256-GCM vault using Android Keystore (API 24+ / Android 7 to Android 17).
- * Zero third-party crypto or tracking dependencies.
- */
 class SecurityVault(context: Context) {
     private val prefs = context.getSharedPreferences("gemai_vault_enc", Context.MODE_PRIVATE)
     private val keyAlias = "gemai_studio_master_aes256"
@@ -67,7 +63,6 @@ class SecurityVault(context: Context) {
     }
 
     fun listKeys(): List<String> = readMap().keys.sorted()
-
     fun get(key: String): String = readMap()[key] ?: ""
 
     fun put(key: String, value: String) {
