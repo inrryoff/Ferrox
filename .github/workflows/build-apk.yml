@@ -20,6 +20,8 @@ jobs:
 
       - name: Set up Android SDK & NDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools"
 
       - name: Install NDK r27c & Android 16/17 build platform
         run: sdkmanager "ndk;27.2.12479018" "platforms;android-36" "build-tools;36.0.0"
