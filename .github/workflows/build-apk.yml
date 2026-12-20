@@ -20,11 +20,16 @@ jobs:
 
       - name: Set up Android SDK & NDK
         uses: android-actions/setup-android@v3
-        with:
-          packages: "platform-tools"
-
       - name: Install NDK r27c & Android 15 build platform
+
         run: sdkmanager "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
+      - name: Install NDK r27c & Android 17 (API 37) build platform
+        run: |
+          sdkmanager "ndk;27.2.12479018" "build-tools;36.0.0"
+          sdkmanager "platforms;android-37.0" || sdkmanager "platforms;android-37"
+          if [ ! -d "$ANDROID_SDK_ROOT/platforms/android-37" ] && [ -d "$ANDROID_SDK_ROOT/platforms/android-37.0" ]; then
+            ln -s "$ANDROID_SDK_ROOT/platforms/android-37.0" "$ANDROID_SDK_ROOT/platforms/android-37"
+          fi
 
       - name: Fetch open-source Termux terminal modules (v0.118.3)
         run: bash scripts/fetch-termux.sh

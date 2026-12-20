@@ -21,6 +21,7 @@ fun readProp(name: String): String {
 android {
     namespace = "com.gemai.studio"
     compileSdk = 35
+    compileSdk = 37
     ndkVersion = "27.2.12479018"
 
     defaultConfig {
