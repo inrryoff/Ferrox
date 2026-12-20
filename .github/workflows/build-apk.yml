@@ -23,8 +23,8 @@ jobs:
         with:
           packages: "platform-tools"
 
-      - name: Install NDK r27c & Android 16/17 build platform
-        run: sdkmanager "ndk;27.2.12479018" "platforms;android-37" "build-tools;36.0.0"
+      - name: Install NDK r27c & Android 16 build platform
+        run: sdkmanager "ndk;27.2.12479018" "platforms;android-36" "build-tools;36.0.0"
 
       - name: Fetch open-source Termux terminal modules (v0.118.3)
         run: bash scripts/fetch-termux.sh
