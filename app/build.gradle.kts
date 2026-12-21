@@ -18,23 +18,19 @@ fun readProp(name: String): String {
 }
 
 android {
-    namespace = "com.gemai.studio"
+    namespace = "com.ferrox.studio"
     compileSdk = 37
     ndkVersion = "27.2.12479018"
 
     defaultConfig {
-        applicationId = "com.gemai.studio"
+        applicationId = "com.ferrox.studio"
         minSdk = 24
-        targetSdk = 37
-        versionCode = 3
-        versionName = "0.0.3-beta"
-
-        manifestPlaceholders["appAuthRedirectScheme"] = "com.gemai.studio"
-
+        targetSdk = 28
+        versionCode = 4
+        versionName = "0.1.0-beta"
         buildConfigField("String", "GEMINI_API_KEY", "\"${readProp("GEMINI_API_KEY")}\"")
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"${readProp("GOOGLE_WEB_CLIENT_ID")}\"")
         buildConfigField("String", "GITHUB_OAUTH_CLIENT_ID", "\"${readProp("GITHUB_OAUTH_CLIENT_ID")}\"")
-
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
@@ -44,6 +40,11 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            isDebuggable = false
+            signingConfig = signingConfigs.getByName("debug")
+            ndk {
+                debugSymbolLevel = "NONE"
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -67,7 +68,11 @@ android {
             useLegacyPackaging = false
         }
         resources {
-            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += setOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "/META-INF/*.kotlin_module",
+                "/META-INF/versions/*/previous-compilation-data.bin"
+            )
         }
     }
 }
@@ -79,6 +84,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("androidx.browser:browser:1.8.0")
+    // ART Baseline Profile installer for faster cold start and less JIT overhead
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
 
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(composeBom)
@@ -93,9 +100,6 @@ dependencies {
     // Native Code Editor: Rosemoe/sora-editor (0.24.4)
     implementation(platform("io.github.rosemoe:editor-bom:0.24.4"))
     implementation("io.github.rosemoe:editor")
-
-    // OAuth 2.0 PKCE via Custom Tabs: openid/appauth-android
-    implementation("net.openid:appauth:0.11.1")
 
     // Native Markdown Viewer: noties/markwon
     implementation("io.noties.markwon:core:4.6.2")

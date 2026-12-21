@@ -1,4 +1,4 @@
-name: Build GemAi-Studio.apk (v0.0.3-beta)
+name: Build Ferrox.apk (v0.1.0-beta Release)
 
 on:
   push:
@@ -27,7 +27,7 @@ jobs:
             exit 1
           fi
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "ndk;27.2.12479018" "build-tools;36.0.0" "platforms;android-37.0"
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "ndk;27.2.12479018" "build-tools;36.0.0" "platforms;android-28"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
@@ -44,7 +44,7 @@ jobs:
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
 
-      - name: Build Rust core (libgemai_core.so)
+      - name: Build Rust core (libferrox_core.so)
         run: |
           cd rust-core
           cargo ndk -t arm64-v8a -t armeabi-v7a -o ../app/src/main/jniLibs build --release
@@ -54,19 +54,25 @@ jobs:
         with:
           gradle-version: "9.3.1"
 
-      - name: Build GemAi-Studio.apk
+      - name: Build Ferrox Release APK (R8 + Shrink + ProfileInstaller)
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
           GITHUB_OAUTH_CLIENT_ID: ${{ secrets.GITHUB_OAUTH_CLIENT_ID }}
-        run: gradle --no-daemon assembleDebug
+        run: gradle --no-daemon assembleRelease
 
-      - name: Rename APK output
-        run: cp app/build/outputs/apk/debug/app-debug.apk GemAi-Studio.apk
+      - name: Prepare Ferrox.apk artifact
+        run: |
+          if [ -f app/build/outputs/apk/release/app-release.apk ]; then
+            cp app/build/outputs/apk/release/app-release.apk Ferrox.apk
+          else
+            cp app/build/outputs/apk/release/app-release-unsigned.apk Ferrox.apk
+          fi
+          ls -lh Ferrox.apk
 
-      - name: Upload GemAi-Studio.apk
+      - name: Upload Ferrox.apk
         uses: actions/upload-artifact@v4
         with:
-          name: GemAi-Studio-apk
-          path: GemAi-Studio.apk
+          name: Ferrox-apk
+          path: Ferrox.apk
           retention-days: 30

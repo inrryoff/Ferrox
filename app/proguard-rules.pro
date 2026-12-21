@@ -1,13 +1,17 @@
 # Keep Rust JNI entrypoints and reverse JNI bridge
--keep class com.gemai.studio.NativeCore { *; }
--keep interface com.gemai.studio.AiJniBridge { *; }
--keep class * implements com.gemai.studio.AiJniBridge { *; }
+-keep class com.ferrox.studio.NativeCore { *; }
+-keep interface com.ferrox.studio.AiJniBridge { *; }
+-keep class * implements com.ferrox.studio.AiJniBridge { *; }
 
-# Keep Termux PTY JNI bridge
+# Keep Termux PTY JNI bridge and emulator classes
 -keep class com.termux.terminal.JNI { *; }
-
-# Keep AppAuth redirect classes
--keep class net.openid.appauth.** { *; }
+-keep class com.termux.terminal.** { *; }
 
 # Keep Sora Editor reflection hooks
 -keep class io.github.rosemoe.sora.** { *; }
+-dontwarn io.github.rosemoe.sora.**
+
+# Keep Markwon & Credential Manager Play Services classes
+-keep class io.noties.markwon.** { *; }
+-keep class androidx.credentials.** { *; }
+-keep class com.google.android.libraries.identity.googleid.** { *; }

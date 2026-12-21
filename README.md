@@ -1,14 +1,12 @@
-# GemAi Studio (`v0.0.3-beta`)
+# Ferrox (`v0.1.0-beta`)
 
-Autor: **Inrry Castro (`inrryoff`)** · Licenca: **GNU GPLv3**
+**Pacote Android:** `com.ferrox.studio` · **Licenca:** GNU GPLv3 · **Autor:** Inrry Castro (`inrryoff`)
 
-IDE nativa enxuta para Android 7 (API 24) ate Android 17 (`compileSdk = 37`, `targetSdk = 37`) em **Rust (`libgemai_core.so`) + Kotlin / Jetpack Compose**, sem rastreadores e sem telemetria.
+IDE Android nativa em **Rust (`libferrox_core.so`) + Kotlin / Jetpack Compose** (Android 7 API 24 ate Android 17 `targetSdk = 37`), otimizada com **R8 Full Mode**, **ProfileInstaller (ART AOT)** e inicializacao assincrona sem bloqueio na thread principal.
 
-## Recursos v0.0.3-beta
-- **Terminal PTY real do Termux (`~ $`) + `$PREFIX` (`pkg` / `apt`)**: emulador `termux/termux-app v0.118.3` integrado com ponte para `pkg update`, `pkg search`, `pkg install`, `zip`, `unzip`, `tar`, `sha256sum` em `$PREFIX`.
-- **Editor de Codigo**: `Rosemoe/sora-editor` (`0.24.4`) + diff unificado em Rust.
-- **IA com Interceptador de Erros**: mensagens claras em portugues para erros de API key, cota, tokens, timeout, rede e modelos, além de selecao de modelo especifico na engrenagem (⚙️).
-- **Configuracoes em Tela Cheia (⚙️) & Cofre AES-256-GCM**: secrets e variaveis cifradas no Android Keystore (nunca salvas ou sincronizadas na conta).
-- **Historico por Conta Google (GMS)**: `CredentialManager` (gratuito, sem conta de faturamento) + GitHub OAuth PKCE (`AppAuth`), separando sessoes de chat por conta.
-- **Arquivos**: importar arquivo/pasta (SAF), criar arquivo/pasta, busca global no workspace e exportar projeto `.zip` via `FileProvider`.
-- **Termos GPLv3 & Aba Sobre**: popup inicial de termos e creditos transparentes das bibliotecas livres.
+## Recursos principais
+- **Git nativo em Rust (`git`)**: `init`, `status`, `add`, `commit`, `log`, `branch`, `remote`, `clone`, `pull` e `push` (via GitHub REST/Git Data API com Device Flow ou `GITHUB_TOKEN`).
+- **Terminal PTY Real (`termux-app v0.118.3`)**: prompt compacto `~ $`, ponte `$PREFIX` com `pkg` / `apt` / `git` / `zip` / `unzip` / `tar` / `sha256sum`.
+- **Editor de Codigo (`Sora Editor 0.24.4`)**: realce de sintaxe nativo por linguagem, painel lateral expansivel estilo VSCode/Acode, icones personalizados e estado vazio ao salvar/fechar.
+- **Diretorio Compartilhado Direto (SAF)**: monta qualquer pasta do aparelho sem copiar arquivos e sem limite de itens.
+- **Seguranca & Contas**: Cofre **AES-256-GCM** no Android Keystore, **GitHub Device Flow** (sem `client_secret` no APK) e **Google Credential Manager (GMS)** gratuito.

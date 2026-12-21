@@ -1,10 +1,10 @@
-# Creditos e Licencas Open Source — GemAi Studio v0.0.3-beta
+# Creditos e Licencas Open Source — Ferrox v0.1.0-beta
 
-**GemAi Studio** — Criado por **Inrry Castro (`inrryoff`)** · Licenca **GNU GPLv3** (`https://www.gnu.org/licenses/gpl-3.0.html`).
+**Ferrox (`com.ferrox.studio`)** — Criado por **Inrry Castro (`inrryoff`)** · Licenca **GNU GPLv3** (`https://www.gnu.org/licenses/gpl-3.0.html`).
 
-Bibliotecas integradas no projeto:
-1. **termux/termux-app (`v0.118.3`)** — GNU GPLv3 (`https://github.com/termux/termux-app`)
-2. **Rosemoe/sora-editor (`0.24.4`)** — LGPL-2.1 (`https://github.com/Rosemoe/sora-editor`)
-3. **openid/appauth-android (`0.11.1`)** — Apache-2.0 (`https://github.com/openid/appauth-android`)
-4. **noties/markwon (`4.6.2`)** — Apache-2.0 (`https://github.com/noties/markwon`)
-5. **Rust Crates (`ureq`, `serde`, `serde_json`, `tar`, `flate2`, `zip`, `lzma-rs`, `sha2`, `hex`, `jni`)** — MIT / Apache-2.0
+Bibliotecas integradas:
+- **termux/termux-app (`terminal-emulator`, `terminal-view`)** — GPLv3 (`https://github.com/termux/termux-app`)
+- **Rosemoe/sora-editor** — LGPL-2.1 (`https://github.com/Rosemoe/sora-editor`)
+- **noties/Markwon** — Apache-2.0 (`https://github.com/noties/Markwon`)
+- **AndroidX ProfileInstaller & Credential Manager (GMS)** — Apache-2.0
+- **Rust crates**: `jni`, `ureq`, `serde`, `serde_json`, `flate2`, `tar`, `zip`, `lzma-rs`, `sha1`, `sha2`, `hex` (MIT / Apache-2.0)
