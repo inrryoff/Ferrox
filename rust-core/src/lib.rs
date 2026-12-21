@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufReader, Cursor, Read, Write};
+use std::io::{self, Cursor, Read, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -449,7 +449,7 @@ fn unpack_deb_into_prefix(deb_bytes: &[u8], prefix: &Path) -> Result<(Vec<String
         lzma_rs::xz_decompress(&mut cursor, &mut tar_bytes)
             .map_err(|e| format!("Falha ao descompactar data.tar.xz: {e}"))?;
     } else if data_name.ends_with(".gz") {
-        let mut dec = GzDecoder::new(payload);
+        let dec = GzDecoder::new(payload);
         dec.take(MAX_ARCHIVE_BYTES)
             .read_to_end(&mut tar_bytes)
             .map_err(|e| format!("Falha ao descompactar data.tar.gz: {e}"))?;
@@ -466,7 +466,7 @@ fn unpack_deb_into_prefix(deb_bytes: &[u8], prefix: &Path) -> Result<(Vec<String
 
     let entries = archive.entries().map_err(|e| e.to_string())?;
     for entry in entries {
-        let mut e = entry.map_err(|e| e.to_string())?;
+        let e = entry.map_err(|e| e.to_string())?;
         let etype = e.header().entry_type();
         if etype.is_symlink() || etype.is_hard_link() {
             continue;

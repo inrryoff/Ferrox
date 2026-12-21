@@ -82,10 +82,10 @@ private fun ensurePrefixLayout(workspacePath: String, prefixPath: String): File 
         _gemai_bridge() {
           _cmd="$1"
           shift
-          _req="$PREFIX/tmp/bridge.req"
-          _out="$PREFIX/tmp/bridge.out"
-          _rc="$PREFIX/tmp/bridge.rc"
-          _done="$PREFIX/tmp/bridge.done"
+          _req="${'$'}PREFIX/tmp/bridge.req"
+          _out="${'$'}PREFIX/tmp/bridge.out"
+          _rc="${'$'}PREFIX/tmp/bridge.rc"
+          _done="${'$'}PREFIX/tmp/bridge.done"
           rm -f "${'$'}_out" "${'$'}_rc" "${'$'}_done"
           _joined="${'$'}_cmd"
           for _arg in "${'$'}@"; do

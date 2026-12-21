@@ -165,7 +165,7 @@ class MainActivity : ComponentActivity() {
                     "# GemAi Studio v0.0.3-beta\n\n" +
                         "IDE Android nativa criada por **Inrry Castro (inrryoff)** sob **GNU GPLv3**.\n" +
                         "- Editor: **Sora Editor** com cores de sintaxe + painel lateral\n" +
-                        "- Terminal: **Termux PTY (`~ $`)** + **`\$PREFIX` (`pkg` / `apt`)**\n" +
+                        "- Terminal: **Termux PTY (`~ \$`)** + **`\$PREFIX` (`pkg` / `apt`)**\n" +
                         "- Diretorio Compartilhado: **SAF nativo sem limite ou copia pesada**\n" +
                         "- Seguranca: **Keystore AES-256-GCM** + **AppAuth PKCE**\n"
                 )
