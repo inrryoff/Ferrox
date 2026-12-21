@@ -2904,6 +2904,104 @@ fn is_known_tool(name: &str, discovered_mcp: &[McpToolDescriptor]) -> bool {
     ) || name.starts_with("mcp__") || discovered_mcp.iter().any(|t| t.name == name)
 }
 
+struct JniBridge<'a, 'local> {
+    env: &'a mut JNIEnv<'local>,
+    obj: &'a JObject<'local>,
+}
+
+impl<'a, 'local> JniBridge<'a, 'local> {
+    fn emit_progress(&mut self, stage: &str, detail: &str) {
+        if self.obj.is_null() {
+            return;
+        }
+        let Ok(s1) = self.env.new_string(stage) else { return };
+        let Ok(s2) = self.env.new_string(detail) else { return };
+        let o1 = JObject::from(s1);
+        let o2 = JObject::from(s2);
+        let _ = self.env.call_method(
+            self.obj,
+            "onProgress",
+            "(Ljava/lang/String;Ljava/lang/String;)V",
+            &[JValue::Object(&o1), JValue::Object(&o2)],
+        );
+        if self.env.exception_check().unwrap_or(false) {
+            let _ = self.env.exception_clear();
+        }
+        let _ = self.env.delete_local_ref(o1);
+        let _ = self.env.delete_local_ref(o2);
+    }
+
+    fn confirm_command(&mut self, command: &str, summary: &str) -> Value {
+        if self.obj.is_null() {
+            return json!({ "approved": false, "user_feedback": "Bridge JNI indisponivel." });
+        }
+        let Ok(s1) = self.env.new_string(command) else {
+            return json!({ "approved": false, "user_feedback": "Falha alocando comando." });
+        };
+        let Ok(s2) = self.env.new_string(summary) else {
+            return json!({ "approved": false, "user_feedback": "Falha alocando resumo." });
+        };
+        let o1 = JObject::from(s1);
+        let o2 = JObject::from(s2);
+        let res = self.env.call_method(
+            self.obj,
+            "confirmCommand",
+            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+            &[JValue::Object(&o1), JValue::Object(&o2)],
+        );
+        if self.env.exception_check().unwrap_or(false) {
+            let _ = self.env.exception_clear();
+            let _ = self.env.delete_local_ref(o1);
+            let _ = self.env.delete_local_ref(o2);
+            return json!({ "approved": false, "user_feedback": "Excecao JNI na confirmacao." });
+        }
+        let _ = self.env.delete_local_ref(o1);
+        let _ = self.env.delete_local_ref(o2);
+        match res.and_then(|v| v.l()) {
+            Ok(ret_obj) if !ret_obj.is_null() => {
+                let jstr = JString::from(ret_obj);
+                let out: String = self.env.get_string(&jstr).map(|s| s.into()).unwrap_or_default();
+                let _ = self.env.delete_local_ref(JObject::from(jstr));
+                serde_json::from_str(&out).unwrap_or_else(|_| json!({ "approved": false }))
+            }
+            _ => json!({ "approved": false }),
+        }
+    }
+
+    fn call_saf_tool(&mut self, tool: &str, args_json: &str) -> Option<String> {
+        if self.obj.is_null() {
+            return None;
+        }
+        let s1 = self.env.new_string(tool).ok()?;
+        let s2 = self.env.new_string(args_json).ok()?;
+        let o1 = JObject::from(s1);
+        let o2 = JObject::from(s2);
+        let res = self.env.call_method(
+            self.obj,
+            "handleSafTool",
+            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+            &[JValue::Object(&o1), JValue::Object(&o2)],
+        );
+        if self.env.exception_check().unwrap_or(false) {
+            let _ = self.env.exception_clear();
+            let _ = self.env.delete_local_ref(o1);
+            let _ = self.env.delete_local_ref(o2);
+            return None;
+        }
+        let _ = self.env.delete_local_ref(o1);
+        let _ = self.env.delete_local_ref(o2);
+        match res.and_then(|v| v.l()) {
+            Ok(ret_obj) if !ret_obj.is_null() => {
+                let jstr = JString::from(ret_obj);
+                let out = self.env.get_string(&jstr).ok().map(|s| s.into());
+                let _ = self.env.delete_local_ref(JObject::from(jstr));
+                out
+            }
+            _ => None,
+        }
+    }
+}
+
 fn exec_ai_tool(
     root: &Path,
     prefix: &Path,
@@ -3735,6 +3833,37 @@ fn call_anthropic_with_tools(
 // =========================================================================
 // Workspace Archive & Diff Helpers
 // =========================================================================
+
+fn search_workspace_text(root: &Path, query: &str, max_hits: usize) -> Vec<Value> {
+    let q_lower = query.to_lowercase();
+    let mut files = Vec::new();
+    collect_files_recursive(root, root, &mut files, true);
+    let mut hits = Vec::new();
+
+    for (rel, abs) in files {
+        if hits.len() >= max_hits {
+            break;
+        }
+        let Ok(bytes) = fs::read(&abs) else { continue };
+        if bytes.len() > MAX_READ_BYTES || bytes.contains(&0) {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        for (idx, line) in text.lines().enumerate() {
+            if line.to_lowercase().contains(&q_lower) {
+                hits.push(json!({
+                    "path": rel,
+                    "line": idx + 1,
+                    "snippet": line.trim().chars().take(120).collect::<String>()
+                }));
+                if hits.len() >= max_hits {
+                    break;
+                }
+            }
+        }
+    }
+    hits
+}
 
 fn export_workspace_zip(root: &Path, out_zip: &Path) -> Result<usize, String> {
     let mut files = Vec::new();

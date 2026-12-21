@@ -477,10 +477,6 @@ fun SettingsOverlay(
                             }
                         }
                         Spacer(Modifier.height(6.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
                                 value = secretKeyDraft, onValueChange = { secretKeyDraft = it }, modifier = Modifier.weight(1f), singleLine = true,
@@ -709,71 +705,6 @@ fun SettingsOverlay(
         }
     }
 
-    if (showAuthHelpDialog) {
-        AlertDialog(
-            onDismissRequest = { showAuthHelpDialog = false },
-            containerColor = SurfaceBg,
-            title = {
-                Text("Guia: GitHub OAuth & Google GMS", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-            },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text("1) GitHub (para git clone / pull / push):", color = AccentEmerald, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
-                    Text(
-                        "- Opcao A (OAuth Device Flow — recomendado):\n" +
-                            "  1. Acesse github.com -> Settings -> Developer settings -> OAuth Apps -> New OAuth App.\n" +
-                            "  2. Application name: Ferrox.\n" +
-                            "  3. Homepage URL: https://github.com\n" +
-                            "  4. Callback URL: https://github.com\n" +
-                            "  5. Crie o app, marque 'Enable Device Flow' e salve.\n" +
-                            "  6. Copie o Client ID e cole em GITHUB_OAUTH_CLIENT_ID no Cofre (nao precisa de Client Secret!).\n" +
-                            "- Opcao B (Token direto):\n" +
-                            "  Crie um Personal Access Token com escopo 'repo' e salve em GITHUB_TOKEN no Cofre.",
-                        color = TextSecondary,
-                        fontSize = 11.5.sp,
-                        lineHeight = 16.5.sp
-                    )
-                    HorizontalDivider(color = HairlineBorder)
-                    Text("2) Google GMS Login (gratuito, sem faturamento):", color = AccentCyan, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
-                    Text(
-                        "1. Acesse console.cloud.google.com e crie um projeto (nao precisa ativar faturamento).\n" +
-                            "2. Em Google Auth Platform -> Branding/Audience, preencha nome do app (Ferrox) e e-mail.\n" +
-                            "3. Em Clients -> Create Client -> Android: pacote com.ferrox.studio + SHA-1 da assinatura.\n" +
-                            "4. Crie tambem um Client do tipo 'Web application' (mesmo projeto) e copie o Client ID.\n" +
-                            "5. Cole esse Client ID em GOOGLE_WEB_CLIENT_ID no Cofre (ou nos Secrets do GitHub Actions).",
-                        color = TextSecondary,
-                        fontSize = 11.5.sp,
-                        lineHeight = 16.5.sp
-                    )
-                    OutlinedButton(
-                        onClick = {
-                            runCatching {
-                                ctx.startActivity(
-                                    Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/settings/developers"))
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                )
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.OpenInNew, null, modifier = Modifier.size(14.dp))
-                        Text("  Abrir GitHub Developer Settings", fontSize = 11.5.sp)
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = { showAuthHelpDialog = false },
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald)
-                ) {
-                    Text("Entendi", color = Color(0xFF1F0D04), fontWeight = FontWeight.SemiBold)
-                }
-            }
-        )
-    }
 }
 
 @Composable
