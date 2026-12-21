@@ -19,76 +19,29 @@ fun readProp(name: String): String {
 
 android {
     namespace = "com.ferrox.studio"
-    compileSdk = 36
+    compileSdk = 37
     ndkVersion = "27.2.12479018"
 
     defaultConfig {
         applicationId = "com.ferrox.studio"
         minSdk = 24
-        targetSdk = 28
+        targetSdk = 37
         versionCode = 4
         versionName = "0.1.0-beta"
         buildConfigField("String", "GEMINI_API_KEY", "\"${readProp("GEMINI_API_KEY")}\"")
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"${readProp("GOOGLE_WEB_CLIENT_ID")}\"")
+        buildConfigField("String", "GITHUB_OAUTH_CLIENT_ID", "\"${readProp("GITHUB_OAUTH_CLIENT_ID")}\"")
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
     }
 
-    signingConfigs {
-        create("release") {
-            val ksFile = file("ferrox-release.jks")
-            val ksPass = readProp("KEYSTORE_PASSWORD")
-            val kAlias = readProp("KEY_ALIAS")
-            val kPass = readProp("KEY_PASSWORD")
-            if (ksFile.exists() && ksPass.isNotEmpty() && kAlias.isNotEmpty() && kPass.isNotEmpty()) {
-                storeFile = ksFile
-                storePassword = ksPass
-                keyAlias = kAlias
-                keyPassword = kPass
-            }
-        }
-        create("termuxShared") {
-            val ksFile = file("termux-shared.jks")
-            if (ksFile.exists()) {
-                storeFile = ksFile
-                storePassword = "xrj45yWGLbsO7W0v"
-                keyAlias = "alias"
-                keyPassword = "xrj45yWGLbsO7W0v"
-            }
-        }
-    }
-
-    flavorDimensions += "channel"
-    productFlavors {
-        create("github") {
-            dimension = "channel"
-            val termuxKs = file("termux-shared.jks")
-            signingConfig = if (termuxKs.exists()) {
-                signingConfigs.getByName("termuxShared")
-            } else {
-                signingConfigs.getByName("debug")
-            }
-        }
-        create("fdroid") {
-            dimension = "channel"
-            val relKs = file("ferrox-release.jks")
-            signingConfig = if (relKs.exists() && readProp("KEYSTORE_PASSWORD").isNotEmpty()) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
-            }
-        }
-    }
-
     buildTypes {
-        debug {
-            signingConfig = signingConfigs.getByName("debug")
-        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             isDebuggable = false
+            signingConfig = signingConfigs.getByName("debug")
             ndk {
                 debugSymbolLevel = "NONE"
             }
@@ -105,9 +58,6 @@ android {
         isCoreLibraryDesugaringEnabled = true
     }
 
-    lint {
-        disable += "ExpiredTargetSdkVersion"
-    }
     buildFeatures {
         compose = true
         buildConfig = true
@@ -144,8 +94,8 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 
-    // Embedded Termux PTY Terminal (vendored from termux/termux-app v0.118.3)
-    implementation(project(":terminal-view"))
+    // Live Terminal Hybrid Client (HTTP + WebSocket to local Termux daemon on 127.0.0.1)
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     // Native Code Editor: Rosemoe/sora-editor (0.24.4)
     implementation(platform("io.github.rosemoe:editor-bom:0.24.4"))
@@ -160,7 +110,6 @@ dependencies {
     // Google Credential Manager (free GMS login, no billing account required)
     implementation("androidx.credentials:credentials:1.3.0")
     implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
-    implementation("com.google.android.gms:play-services-auth:21.3.0")
     implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")

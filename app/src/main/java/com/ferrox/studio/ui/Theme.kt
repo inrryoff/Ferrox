@@ -10,29 +10,23 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-val CanvasBg = Color(0xFF0A0807)
-val SurfaceBg = Color(0xFF140F0C)
-val ElevatedBg = Color(0xFF1E1510)
-val CardBorder = Color(0xFF3A261B)
-val HairlineBorder = Color(0xFF2B1D16)
-
-// Paleta Ferrugem Laranja (Ferrox Rust Forge)
-val AccentRust = Color(0xFFEA580C)       // Laranja ferrugem ("Aceitar tudo")
-val AccentRustBright = Color(0xFFF97316) // Laranja vivo principal
-val AccentCopper = Color(0xFFFB923C)     // Cobre claro
-val AccentYellow = Color(0xFFFACC15)     // Amarelo ("Aceitar")
-val AccentEmerald = AccentRustBright
-val AccentCyan = AccentCopper
+val CanvasBg = Color(0xFF07090D)
+val SurfaceBg = Color(0xFF0F141D)
+val ElevatedBg = Color(0xFF171F2E)
+val CardBorder = Color(0xFF232E42)
+val HairlineBorder = Color(0xFF1E293B)
+val AccentEmerald = Color(0xFF10B981)
+val AccentCyan = Color(0xFF22D3EE)
 val AccentAmber = Color(0xFFF59E0B)
-val TextPrimary = Color(0xFFF8F4F0)
-val TextSecondary = Color(0xFFB5A397)
+val TextPrimary = Color(0xFFF1F5F9)
+val TextSecondary = Color(0xFF94A3B8)
 val DangerRed = Color(0xFFF87171)
 
 private val FerroxDarkScheme = darkColorScheme(
-    primary = AccentRustBright,
-    onPrimary = Color(0xFF1F0D04),
-    secondary = AccentAmber,
-    onSecondary = Color(0xFF1F1400),
+    primary = AccentEmerald,
+    onPrimary = Color(0xFF052E1E),
+    secondary = AccentCyan,
+    onSecondary = Color(0xFF082F49),
     background = CanvasBg,
     onBackground = TextPrimary,
     surface = SurfaceBg,

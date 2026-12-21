@@ -23,8 +23,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -124,8 +122,7 @@ fun SoraEditorScreen(
     onPathChange: (String) -> Unit,
     onSave: (path: String, content: String, closeAfter: Boolean) -> Unit,
     onSendToAi: (String, String, Int) -> Unit,
-    onPreviewHtml: (String) -> Unit,
-    onBackToChat: () -> Unit = {}
+    onPreviewHtml: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     var editorRef by remember { mutableStateOf<CodeEditor?>(null) }
@@ -171,9 +168,6 @@ fun SoraEditorScreen(
                 .padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBackToChat, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar ao Chat", tint = AccentEmerald, modifier = Modifier.size(19.dp))
-            }
             IconButton(
                 onClick = {
                     val next = !sidebarOpen
@@ -378,7 +372,11 @@ fun SoraEditorScreen(
                         }
                 )
             }
-            EditorDrawerVisibility(visible = sidebarOpen) {
+            AnimatedVisibility(
+                visible = sidebarOpen,
+                enter = expandHorizontally(),
+                exit = shrinkHorizontally()
+            ) {
                 Column(
                     modifier = Modifier
                         .width(225.dp)
@@ -481,38 +479,56 @@ fun SoraEditorScreen(
             }
 
         }
-        // Barra semi-rolante em blocos (switch) para simbolos de codigo
+        // Coding quick-symbols strip (only when a file is open)
         if (filePath != null) {
-            val symPager = rememberPagerState(pageCount = { 2 })
-            Column(modifier = Modifier.fillMaxWidth().background(SurfaceBg).border(1.dp, HairlineBorder).padding(horizontal = 6.dp, vertical = 5.dp)) {
-                HorizontalPager(state = symPager, modifier = Modifier.fillMaxWidth()) { page ->
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (page == 0) {
-                            listOf("{", "}", "(", ")", "[", "]", ";", "=").forEach { sym ->
-                                Box(
-                                    modifier = Modifier.weight(1f).height(34.dp).clip(RoundedCornerShape(6.dp)).background(ElevatedBg).border(1.dp, HairlineBorder, RoundedCornerShape(6.dp))
-                                        .clickable { editorRef?.insertText(sym, sym.length); editorRef?.requestFocus() },
-                                    contentAlignment = Alignment.Center
-                                ) { Text(sym, color = TextPrimary, fontFamily = FontFamily.Monospace, fontSize = 12.sp) }
-                            }
-                        } else {
-                            listOf("  " to "TAB", "\"" to "\"", "'" to "'", "->" to "->", "=>" to "=>", "/" to "/").forEach { (sym, lbl) ->
-                                Box(
-                                    modifier = Modifier.weight(1f).height(34.dp).clip(RoundedCornerShape(6.dp)).background(ElevatedBg).border(1.dp, HairlineBorder, RoundedCornerShape(6.dp))
-                                        .clickable { editorRef?.insertText(sym, sym.length); editorRef?.requestFocus() },
-                                    contentAlignment = Alignment.Center
-                                ) { Text(lbl, color = TextPrimary, fontFamily = FontFamily.Monospace, fontSize = 11.5.sp) }
-                            }
-                            Box(
-                                modifier = Modifier.weight(1.8f).height(34.dp).clip(RoundedCornerShape(6.dp)).background(AccentEmerald.copy(alpha = 0.16f)).border(1.dp, AccentEmerald.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
-                                    .clickable {
-                                        val current = editorRef?.text?.toString() ?: diskContent
-                                        onSave(activePath.ifBlank { "codigo.txt" }, current, true)
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) { Text("Salvar", color = AccentEmerald, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold) }
-                        }
+            val symbols = listOf("{", "}", "(", ")", "[", "]", ";", "=", "\"", "'", "*", "/", "->", "=>", "  ")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(SurfaceBg)
+                    .border(1.dp, HairlineBorder)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                symbols.forEach { sym ->
+                    val label = if (sym == "  ") "TAB" else sym
+                    TextButton(
+                        onClick = {
+                            editorRef?.insertText(sym, sym.length)
+                            editorRef?.requestFocus()
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(ElevatedBg)
+                            .border(1.dp, HairlineBorder, RoundedCornerShape(6.dp))
+                    ) {
+                        Text(
+                            label,
+                            color = TextPrimary,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp
+                        )
                     }
+                }
+                TextButton(
+                    onClick = {
+                        val current = editorRef?.text?.toString() ?: diskContent
+                        onSave(activePath.ifBlank { "codigo.txt" }, current, true)
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(AccentEmerald.copy(alpha = 0.16f))
+                        .border(1.dp, AccentEmerald.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                ) {
+                    Text(
+                        "Salvar e Fechar",
+                        color = AccentEmerald,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
         }
@@ -591,19 +607,5 @@ fun SoraEditorScreen(
                 TextButton(onClick = { diffText = null }) { Text("Fechar") }
             }
         )
-    }
-}
-
-@Composable
-private fun EditorDrawerVisibility(
-    visible: Boolean,
-    content: @Composable () -> Unit
-) {
-    AnimatedVisibility(
-        visible = visible,
-        enter = expandHorizontally(),
-        exit = shrinkHorizontally()
-    ) {
-        content()
     }
 }

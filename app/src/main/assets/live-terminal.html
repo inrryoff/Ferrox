@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; height: 100%; width: 100%;
+    background: #07090d; color: #e2e8f0;
+    font-family: ui-monospace, "Cascadia Code", "JetBrains Mono", Menlo, monospace;
+    overflow: hidden;
+  }
+  #wrap {
+    position: relative; width: 100%; height: 100%;
+    overflow-y: auto; overflow-x: hidden;
+    padding: 8px 10px 28px 10px;
+    font-size: 13px; line-height: 1.35;
+    white-space: pre-wrap; word-break: break-all;
+  }
+  #screen { min-height: 100%; }
+  #cursor {
+    display: inline-block; width: 8px; height: 1.15em;
+    background: #10b981; vertical-align: text-bottom;
+    animation: blink 1s step-end infinite;
+  }
+  @keyframes blink { 50% { opacity: 0.15; } }
+  #kb {
+    position: fixed; left: -9999px; top: 0;
+    width: 1px; height: 1px; opacity: 0;
+  }
+</style>
+</head>
+<body>
+<div id="wrap" tabindex="0"><span id="screen"></span><span id="cursor"></span></div>
+<textarea id="kb" autocapitalize="none" autocorrect="off" autocomplete="off" spellcheck="false"></textarea>
+<script>
+(function () {
+  var wrap = document.getElementById('wrap');
+  var screen = document.getElementById('screen');
+  var kb = document.getElementById('kb');
+
+  var ANSI_16 = [
+    '#0f172a','#ef4444','#10b981','#f59e0b','#3b82f6','#a855f7','#06b6d4','#e2e8f0',
+    '#475569','#f87171','#34d399','#fbbf24','#60a5fa','#c084fc','#22d3ee','#f8fafc'
+  ];
+
+  var fg = null, bg = null, bold = false, dim = false, underline = false;
+  var escState = 0; // 0=normal, 1=ESC, 2=CSI, 3=OSC
+  var escBuf = '';
+  var curSpan = null;
+  var maxNodes = 4000;
+  var lineBuf = '';
+
+  function xterm256(n) {
+    if (n < 16) return ANSI_16[n] || '#e2e8f0';
+    if (n < 232) {
+      var idx = n - 16;
+      var r = Math.floor(idx / 36);
+      var g = Math.floor((idx % 36) / 6);
+      var b = idx % 6;
+      var conv = function (v) { return v === 0 ? 0 : 55 + v * 40; };
+      return 'rgb(' + conv(r) + ',' + conv(g) + ',' + conv(b) + ')';
+    }
+    var gray = 8 + (n - 232) * 10;
+    return 'rgb(' + gray + ',' + gray + ',' + gray + ')';
+  }
+
+  function applySgr(params) {
+    var parts = params === '' ? [0] : params.split(';').map(function (x) { return parseInt(x, 10) || 0; });
+    for (var i = 0; i < parts.length; i++) {
+      var p = parts[i];
+      if (p === 0) { fg = null; bg = null; bold = false; dim = false; underline = false; }
+      else if (p === 1) bold = true;
+      else if (p === 2) dim = true;
+      else if (p === 4) underline = true;
+      else if (p === 22) { bold = false; dim = false; }
+      else if (p === 24) underline = false;
+      else if (p >= 30 && p <= 37) fg = ANSI_16[p - 30];
+      else if (p === 39) fg = null;
+      else if (p >= 40 && p <= 47) bg = ANSI_16[p - 40];
+      else if (p === 49) bg = null;
+      else if (p >= 90 && p <= 97) fg = ANSI_16[p - 90 + 8];
+      else if (p >= 100 && p <= 107) bg = ANSI_16[p - 100 + 8];
+      else if (p === 38 && parts[i + 1] === 5 && i + 2 < parts.length) {
+        fg = xterm256(parts[i + 2]); i += 2;
+      } else if (p === 48 && parts[i + 1] === 5 && i + 2 < parts.length) {
+        bg = xterm256(parts[i + 2]); i += 2;
+      } else if (p === 38 && parts[i + 1] === 2 && i + 4 < parts.length) {
+        fg = 'rgb(' + parts[i + 2] + ',' + parts[i + 3] + ',' + parts[i + 4] + ')'; i += 4;
+      } else if (p === 48 && parts[i + 1] === 2 && i + 4 < parts.length) {
+        bg = 'rgb(' + parts[i + 2] + ',' + parts[i + 3] + ',' + parts[i + 4] + ')'; i += 4;
+      }
+    }
+    curSpan = null;
+  }
+
+  function ensureSpan() {
+    if (curSpan) return curSpan;
+    var s = document.createElement('span');
+    if (fg) s.style.color = fg;
+    if (bg) s.style.backgroundColor = bg;
+    if (bold) s.style.fontWeight = '700';
+    if (dim) s.style.opacity = '0.72';
+    if (underline) s.style.textDecoration = 'underline';
+    screen.appendChild(s);
+    while (screen.childNodes.length > maxNodes) {
+      screen.removeChild(screen.firstChild);
+    }
+    curSpan = s;
+    return s;
+  }
+
+  function flushText(text) {
+    if (!text) return;
+    ensureSpan().appendChild(document.createTextNode(text));
+  }
+
+  function clearScreen() {
+    while (screen.firstChild) screen.removeChild(screen.firstChild);
+    curSpan = null;
+  }
+
+  function eraseLastLine() {
+    var nodes = screen.childNodes;
+    while (nodes.length > 0) {
+      var last = nodes[nodes.length - 1];
+      var txt = last.textContent || '';
+      var nl = txt.lastIndexOf('\n');
+      if (nl >= 0) {
+        last.textContent = txt.slice(0, nl + 1);
+        curSpan = last;
+        return;
+      }
+      screen.removeChild(last);
+    }
+    curSpan = null;
+  }
+
+  function eraseLastChar() {
+    var nodes = screen.childNodes;
+    if (nodes.length === 0) return;
+    var last = nodes[nodes.length - 1];
+    var txt = last.textContent || '';
+    if (txt.length > 0 && txt[txt.length - 1] !== '\n') {
+      last.textContent = txt.slice(0, -1);
+      if (last.textContent.length === 0) {
+        screen.removeChild(last);
+        curSpan = null;
+      }
+    }
+  }
+
+  function writeChunk(data) {
+    var out = '';
+    for (var i = 0; i < data.length; i++) {
+      var ch = data[i];
+      var code = data.charCodeAt(i);
+      if (escState === 0) {
+        if (code === 27) {
+          flushText(out); out = '';
+          escState = 1; escBuf = '';
+        } else if (code === 8) {
+          flushText(out); out = '';
+          eraseLastChar();
+        } else if (code === 13) {
+          // Ignore lone CR unless followed by newline; handle progress redraw simply
+          if (i + 1 < data.length && data.charCodeAt(i + 1) === 10) {
+            continue;
+          }
+        } else if (code === 7) {
+          // Bell
+        } else {
+          out += ch;
+        }
+      } else if (escState === 1) {
+        if (ch === '[') { escState = 2; escBuf = ''; }
+        else if (ch === ']') { escState = 3; escBuf = ''; }
+        else { escState = 0; }
+      } else if (escState === 2) {
+        if (code >= 0x40 && code <= 0x7e) {
+          if (ch === 'm') applySgr(escBuf);
+          else if (ch === 'J' && (escBuf === '2' || escBuf === '3')) clearScreen();
+          else if (ch === 'K' && (escBuf === '' || escBuf === '2')) eraseLastLine();
+          else if (ch === 'H' && escBuf === '') { /* cursor home ignored in stream mode */ }
+          escState = 0; escBuf = '';
+        } else {
+          escBuf += ch;
+        }
+      } else if (escState === 3) {
+        if (code === 7 || (ch === '\\' && escBuf.endsWith('\x1b'))) {
+          escState = 0; escBuf = '';
+        } else {
+          escBuf += ch;
+        }
+      }
+    }
+    flushText(out);
+    wrap.scrollTop = wrap.scrollHeight;
+  }
+
+  function sendInput(str) {
+    if (window.FerroxNative && window.FerroxNative.onInput) {
+      window.FerroxNative.onInput(str);
+    }
+  }
+
+  function reportSize() {
+    var w = wrap.clientWidth - 20;
+    var h = wrap.clientHeight - 24;
+    var cols = Math.max(20, Math.floor(w / 7.8));
+    var rows = Math.max(6, Math.floor(h / 17.6));
+    if (window.FerroxNative && window.FerroxNative.onResize) {
+      window.FerroxNative.onResize(cols, rows);
+    }
+  }
+
+  wrap.addEventListener('click', function () {
+    kb.focus();
+  });
+
+  kb.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { e.preventDefault(); sendInput('\r'); kb.value = ''; }
+    else if (e.key === 'Backspace') { e.preventDefault(); sendInput('\x7f'); }
+    else if (e.key === 'Tab') { e.preventDefault(); sendInput('\t'); }
+    else if (e.key === 'Escape') { e.preventDefault(); sendInput('\x1b'); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); sendInput('\x1b[A'); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); sendInput('\x1b[B'); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); sendInput('\x1b[C'); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); sendInput('\x1b[D'); }
+  });
+
+  kb.addEventListener('input', function () {
+    if (kb.value) {
+      sendInput(kb.value);
+      kb.value = '';
+    }
+  });
+
+  window.addEventListener('resize', reportSize);
+  window.setTimeout(reportSize, 200);
+
+  window.FerroxTerm = {
+    writeBase64: function (b64) {
+      try {
+        var bin = atob(b64);
+        var bytes = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        var text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+        writeChunk(text);
+      } catch (e) {}
+    },
+    writeText: function (txt) { writeChunk(txt); },
+    clear: clearScreen,
+    focus: function () { kb.focus(); },
+    reportSize: reportSize
+  };
+})();
+</script>
+</body>
+</html>

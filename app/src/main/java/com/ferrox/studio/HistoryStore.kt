@@ -153,17 +153,4 @@ object HistoryStore {
         saveSessions(ctx, accountEmail, remaining)
         return remaining
     }
-
-    fun exportSessionsJson(ctx: Context, accountEmail: String?): String {
-        val f = sessionsFile(ctx, accountEmail)
-        return if (f.exists()) runCatching { f.readText(Charsets.UTF_8) }.getOrDefault("[]") else "[]"
-    }
-
-    fun importSessionsJson(ctx: Context, accountEmail: String?, rawJson: String): List<ChatSessionRecord> {
-        runCatching {
-            val arr = JSONArray(rawJson)
-            sessionsFile(ctx, accountEmail).writeText(arr.toString(), Charsets.UTF_8)
-        }
-        return loadSessions(ctx, accountEmail)
-    }
 }

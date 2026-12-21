@@ -334,22 +334,43 @@ object WorkspaceRepo {
     fun createAiBridge(
         ctx: Context,
         root: ProjectRoot,
-        onProgressUpdate: (stage: String, detail: String) -> Unit,
-        onConfirmCommand: (command: String, summary: String) -> String = { _, _ -> "{\"approved\":true}" }
+        vault: SecurityVault,
+        onProgressUpdate: (stage: String, detail: String) -> Unit
     ): AiJniBridge = object : AiJniBridge {
         override fun onProgress(stage: String, detail: String) {
             onProgressUpdate(stage, detail)
         }
 
-        override fun confirmCommand(command: String, summary: String): String {
-            return onConfirmCommand(command, summary)
-        }
-
         override fun handleSafTool(toolName: String, argsJson: String): String {
+            val args = runCatching { JSONObject(argsJson) }.getOrDefault(JSONObject())
+            if (toolName == "run_command") {
+                val token = TermuxBridgeManager.getToken(vault)
+                val port = TermuxBridgeManager.getPort(ctx)
+                if (token.isNotBlank()) {
+                    val cmd = args.optString("command", "")
+                    val mode = args.optString("mode", "visual")
+                    val res = TermuxBridgeManager.execCommandBlocking(
+                        port = port,
+                        token = token,
+                        command = cmd,
+                        mode = mode
+                    )
+                    if (res.error.isBlank()) {
+                        return JSONObject()
+                            .put("ok", res.ok)
+                            .put("mode", res.mode)
+                            .put("stdout", res.stdout)
+                            .put("stderr", res.stderr)
+                            .put("exit_code", res.exitCode)
+                            .put("timed_out", res.timedOut)
+                            .toString()
+                    }
+                }
+                return JSONObject().put("fallback", true).toString()
+            }
             if (root !is ProjectRoot.SharedSaf) {
                 return JSONObject().put("error", "SAF nao ativo").toString()
             }
-            val args = runCatching { JSONObject(argsJson) }.getOrDefault(JSONObject())
             return when (toolName) {
                 "list_files" -> {
                     val rel = args.optString("path", "")

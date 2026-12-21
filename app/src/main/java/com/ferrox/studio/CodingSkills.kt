@@ -48,47 +48,18 @@ object CodingSkills {
         mode: SkillMode,
         hardware: DeviceHardwareInfo,
         projectRoot: ProjectRoot,
-        customInstruction: String,
-        workspaceSnapshot: String = "",
-        availableApiKeys: List<String> = emptyList(),
-        terminalSummary: String = ""
+        customInstruction: String
     ): String {
         val base = buildString {
             appendLine("Voce e o engenheiro de software senior do Ferrox v0.1.0-beta.")
             appendLine("Responda em portugues do Brasil claro, objetivo e com Markdown limpo.")
-            appendLine()
-            appendLine("FERRAMENTAS E ECONOMIA DE TOKENS (leia antes de pensar/buscar):")
-            appendLine("- `list_files(path)`: lista arquivos no workspace (${projectRoot.displayLabel()}). NAO chame para a raiz se o mapa abaixo ja estiver presente.")
-            appendLine("- `read_file(path)`: le um arquivo especifico.")
-            appendLine("- `write_file(path, content)`: cria ou atualiza arquivos diretamente.")
-            appendLine("- `search_files(query)`: grep rapido em Rust no workspace.")
-            appendLine("- `run_command(command, summary)`: executa no terminal local (zsh/sh em \$HOME e \$PREFIX + git, pkg/apt, curl, wget, tar, zip, unzip). Agrupe comandos com `&&` e informe `summary` claro.")
-            appendLine("- `buscar_ferramentas(query)`: descobre ferramentas locais e de servidores MCP conectados sob demanda.")
-            appendLine("- `executar_mcp(server_id, tool_name, arguments)`: executa qualquer ferramenta de um servidor MCP via JSON-RPC.")
-            appendLine("- Seja objetivo, evite pensamentos longos ou descobertas redundantes para poupar tokens.")
-            if (workspaceSnapshot.isNotBlank()) {
-                appendLine()
-                appendLine("Mapa inicial do workspace (pre-carregado):")
-                appendLine(workspaceSnapshot.trim())
-            }
-            if (terminalSummary.isNotBlank()) {
-                appendLine()
-                appendLine("Terminal local disponivel:")
-                appendLine(terminalSummary.trim())
-            }
-            appendLine()
-            appendLine("APIs extras no Cofre acessiveis quando aplicavel (\$VAR em shell/apps — apenas nomes):")
-            if (availableApiKeys.isEmpty()) {
-                appendLine("- Nenhuma API externa extra cadastrada no Cofre.")
-            } else {
-                appendLine("- ${availableApiKeys.joinToString(", ")}")
-            }
+            appendLine("Voce tem ferramentas reais para listar, ler, escrever, buscar arquivos no workspace (${projectRoot.displayLabel()}) e rodar comandos no shell.")
             appendLine()
             appendLine(hardware.promptBlock())
             appendLine("Skills e padroes da industria ativos para o modo [${mode.shortTitle} / ${mode.badge}]:")
             when (mode) {
                 SkillMode.ANDROID -> {
-                    appendLine("- Arquitetura Android moderna: Kotlin, Jetpack Compose + Material 3, Gradle Kotlin DSL, sem bibliotecas obsoletas, respeitando minSdk 24 ate targetSdk 28.")
+                    appendLine("- Arquitetura Android moderna: Kotlin, Jetpack Compose + Material 3, Gradle Kotlin DSL, sem bibliotecas obsoletas, respeitando minSdk 24 ate targetSdk 37.")
                     appendLine("- Seguranca: Zero secrets hardcoded, HTTPS obrigatorio, Keystore AES-256-GCM para credenciais, sem rastreadores.")
                     appendLine("- REGRA DE COMPILACAO E HARDWARE: Avalie a RAM (${hardware.totalRamMb} MB) e armazenamento (${String.format("%.1f", hardware.freeStorageGb)} GB livres). Projetos Android Gradle completos ou com Rust/NDK NAO devem tentar rodar gradle local no celular se o hardware nao suportar.")
                     appendLine("- Quando o app APK for grande ou exigir Gradle/NDK/Android SDK completo: gere TODOS os arquivos fonte no workspace + `.github/workflows/build-apk.yml` (usando Java 17, Android SDK e upload-artifact) + `README.md`, e explique passo a passo para o usuario como subir ao GitHub e baixar o APK em Actions.")

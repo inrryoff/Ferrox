@@ -63,7 +63,7 @@ private val OSS_CREDITS = listOf(
         name = "termux/termux-app (v0.118.3)",
         author = "Termux Contributors",
         license = "GNU GPLv3",
-        role = "Modulos nativos :terminal-emulator e :terminal-view (PTY + ANSI/xterm).",
+        role = "Integracao externa via RUN_COMMAND Intent & Daemon Rust local (GPLv3).",
         url = "https://github.com/termux/termux-app"
     ),
     OssCredit(
