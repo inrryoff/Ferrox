@@ -632,22 +632,14 @@ fun SettingsOverlay(
                 ) {
                     Text("1) GitHub (para git clone / pull / push):", color = AccentEmerald, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
                     Text(
-                        "- Opcao A (OAuth Device Flow — recomendado):
-" +
-                            "  1. Acesse github.com -> Settings -> Developer settings -> OAuth Apps -> New OAuth App.
-" +
-                            "  2. Application name: Ferrox.
-" +
-                            "  3. Homepage URL: https://github.com
-" +
-                            "  4. Callback URL: com.ferrox.studio:/oauth2redirect
-" +
-                            "  5. Crie o app, marque 'Enable Device Flow' e salve.
-" +
-                            "  6. Copie o Client ID e cole em GITHUB_OAUTH_CLIENT_ID no Cofre (nao precisa de Client Secret!).
-" +
-                            "- Opcao B (Token direto):
-" +
+                        "- Opcao A (OAuth Device Flow — recomendado):\n" +
+                            "  1. Acesse github.com -> Settings -> Developer settings -> OAuth Apps -> New OAuth App.\n" +
+                            "  2. Application name: Ferrox.\n" +
+                            "  3. Homepage URL: https://github.com\n" +
+                            "  4. Callback URL: com.ferrox.studio:/oauth2redirect\n" +
+                            "  5. Crie o app, marque 'Enable Device Flow' e salve.\n" +
+                            "  6. Copie o Client ID e cole em GITHUB_OAUTH_CLIENT_ID no Cofre (nao precisa de Client Secret!).\n" +
+                            "- Opcao B (Token direto):\n" +
                             "  Crie um Personal Access Token com escopo 'repo' e salve em GITHUB_TOKEN no Cofre.",
                         color = TextSecondary,
                         fontSize = 11.5.sp,
@@ -656,14 +648,10 @@ fun SettingsOverlay(
                     HorizontalDivider(color = HairlineBorder)
                     Text("2) Google GMS Login (gratuito, sem faturamento):", color = AccentCyan, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
                     Text(
-                        "1. Acesse console.cloud.google.com e crie um projeto (nao precisa ativar faturamento).
-" +
-                            "2. Em Google Auth Platform -> Branding/Audience, preencha nome do app (Ferrox) e e-mail.
-" +
-                            "3. Em Clients -> Create Client -> Android: pacote com.ferrox.studio + SHA-1 da assinatura.
-" +
-                            "4. Crie tambem um Client do tipo 'Web application' (mesmo projeto) e copie o Client ID.
-" +
+                        "1. Acesse console.cloud.google.com e crie um projeto (nao precisa ativar faturamento).\n" +
+                            "2. Em Google Auth Platform -> Branding/Audience, preencha nome do app (Ferrox) e e-mail.\n" +
+                            "3. Em Clients -> Create Client -> Android: pacote com.ferrox.studio + SHA-1 da assinatura.\n" +
+                            "4. Crie tambem um Client do tipo 'Web application' (mesmo projeto) e copie o Client ID.\n" +
                             "5. Cole esse Client ID em GOOGLE_WEB_CLIENT_ID no Cofre (ou nos Secrets do GitHub Actions).",
                         color = TextSecondary,
                         fontSize = 11.5.sp,

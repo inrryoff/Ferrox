@@ -372,11 +372,7 @@ fun SoraEditorScreen(
                         }
                 )
             }
-            AnimatedVisibility(
-                visible = sidebarOpen,
-                enter = expandHorizontally(),
-                exit = shrinkHorizontally()
-            ) {
+            EditorDrawerVisibility(visible = sidebarOpen) {
                 Column(
                     modifier = Modifier
                         .width(225.dp)
@@ -607,5 +603,19 @@ fun SoraEditorScreen(
                 TextButton(onClick = { diffText = null }) { Text("Fechar") }
             }
         )
+    }
+}
+
+@Composable
+private fun EditorDrawerVisibility(
+    visible: Boolean,
+    content: @Composable () -> Unit
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = expandHorizontally(),
+        exit = shrinkHorizontally()
+    ) {
+        content()
     }
 }
