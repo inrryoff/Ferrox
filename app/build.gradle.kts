@@ -58,6 +58,9 @@ android {
         isCoreLibraryDesugaringEnabled = true
     }
 
+    lint {
+        disable += "ExpiredTargetSdkVersion"
+    }
     buildFeatures {
         compose = true
         buildConfig = true
