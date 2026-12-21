@@ -30,13 +30,18 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Gavel
+import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.SystemUpdateAlt
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
@@ -107,6 +112,8 @@ fun SettingsOverlay(
     mcpBusy: Boolean,
     account: GoogleAccountSummary?,
     oauthStatus: String,
+    driveStatus: String,
+    driveBusy: Boolean,
     deviceCode: GitHubDeviceCode?,
     deviceFlowBusy: Boolean,
     prefixPath: String,
@@ -122,6 +129,12 @@ fun SettingsOverlay(
     onRemoveSecret: (String) -> Unit,
     onGoogleSignIn: () -> Unit,
     onGoogleSignOut: () -> Unit,
+    onDriveBackup: (String) -> Unit,
+    onDriveRestore: (String) -> Unit,
+    onDriveExportZip: () -> Unit,
+    onDriveListZips: () -> Unit,
+    onDriveExportDocs: () -> Unit,
+    onDriveExportColab: () -> Unit,
     onStartGitHubDeviceFlow: () -> Unit,
     onCancelGitHubDeviceFlow: () -> Unit,
     onPkgUpdate: () -> Unit,
@@ -145,6 +158,7 @@ fun SettingsOverlay(
     var mcpTargetDraft by remember { mutableStateOf("") }
     var secretKeyDraft by remember { mutableStateOf("") }
     var secretValDraft by remember { mutableStateOf("") }
+    var driveBackupPassword by remember { mutableStateOf("") }
 
     val configuredOnlineProviders = AiProvider.onlineProviders.filter { vaultKeys.contains(it.vaultKeyName) }
     val localConnected = vaultKeys.contains("CUSTOM_AI_BASE_URL") || vaultKeys.contains("CUSTOM_AI_API_KEY")
@@ -546,6 +560,80 @@ fun SettingsOverlay(
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = 11.5.sp
                                 )
+                                HorizontalDivider(color = HairlineBorder)
+                                OutlinedTextField(
+                                    value = driveBackupPassword,
+                                    onValueChange = { driveBackupPassword = it },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    label = { Text("Senha para chaves no backup (opcional)", fontSize = 10.5.sp) },
+                                    placeholder = { Text("Deixe vazio para nao enviar chaves", fontSize = 10.5.sp) }
+                                )
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Button(
+                                        onClick = { onDriveBackup(driveBackupPassword) },
+                                        enabled = !driveBusy,
+                                        colors = ButtonDefaults.buttonColors(containerColor = AccentCyan),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.CloudUpload, null, tint = Color(0xFF082F49), modifier = Modifier.size(14.dp))
+                                        Text(" Backup", color = Color(0xFF082F49), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onDriveRestore(driveBackupPassword) },
+                                        enabled = !driveBusy,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.CloudDownload, null, modifier = Modifier.size(14.dp))
+                                        Text(" Restaurar", fontSize = 11.5.sp)
+                                    }
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    OutlinedButton(
+                                        onClick = onDriveExportZip,
+                                        enabled = !driveBusy,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.FolderZip, null, modifier = Modifier.size(14.dp))
+                                        Text(" Salvar .zip", fontSize = 11.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = onDriveListZips,
+                                        enabled = !driveBusy,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.CloudDownload, null, modifier = Modifier.size(14.dp))
+                                        Text(" Abrir .zip", fontSize = 11.sp)
+                                    }
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    OutlinedButton(
+                                        onClick = onDriveExportDocs,
+                                        enabled = !driveBusy,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.Description, null, modifier = Modifier.size(14.dp))
+                                        Text(" Docs", fontSize = 11.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = onDriveExportColab,
+                                        enabled = !driveBusy,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.Science, null, modifier = Modifier.size(14.dp))
+                                        Text(" Colab", fontSize = 11.sp)
+                                    }
+                                }
+                                if (driveStatus.isNotBlank()) {
+                                    Text(driveStatus, color = AccentCyan, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp)
+                                }
                                 OutlinedButton(
                                     onClick = onGoogleSignOut,
                                     modifier = Modifier.fillMaxWidth()

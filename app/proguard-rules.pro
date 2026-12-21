@@ -15,3 +15,7 @@
 -keep class io.noties.markwon.** { *; }
 -keep class androidx.credentials.** { *; }
 -keep class com.google.android.libraries.identity.googleid.** { *; }
+
+# Keep Play Services Identity AuthorizationClient (Google Drive)
+-keep class com.google.android.gms.auth.api.identity.** { *; }
+-keep class com.google.android.gms.common.api.** { *; }

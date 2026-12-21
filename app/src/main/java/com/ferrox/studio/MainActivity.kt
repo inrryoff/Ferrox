@@ -21,6 +21,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.IntentSenderRequest
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -242,7 +243,7 @@ private suspend fun buildQuickWorkspaceSnapshot(ctx: Context, root: ProjectRoot)
     entries.take(30).joinToString(", ") { e -> if (e.isDirectory) "${e.name}/" else "${e.name} (${e.sizeBytes}B)" }
 }
 
-private fun buildEnvMap(vault: SecurityVault): Map<String, String> {
+private fun buildEnvMap(vault: SecurityVault, account: GoogleAccountSummary? = null): Map<String, String> {
     return runCatching {
         val obj = JSONObject(vault.exportEnvJson())
         val map = mutableMapOf<String, String>()
@@ -250,6 +251,13 @@ private fun buildEnvMap(vault: SecurityVault): Map<String, String> {
             if (!k.contains("TOKEN") && !k.contains("KEY") && !k.contains("SECRET") && !k.contains("PASSWORD")) {
                 map[k] = obj.optString(k, "")
             }
+        }
+        if (account != null) {
+            val safeName = account.displayName.replace("\n", " ").trim().ifEmpty { account.email }
+            map["GIT_AUTHOR_NAME"] = safeName
+            map["GIT_AUTHOR_EMAIL"] = account.email
+            map["GIT_COMMITTER_NAME"] = safeName
+            map["GIT_COMMITTER_EMAIL"] = account.email
         }
         map
     }.getOrDefault(emptyMap())
@@ -451,6 +459,63 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
     var vaultKeys by remember { mutableStateOf<List<String>>(emptyList()) }
     var deviceCode by remember { mutableStateOf<GitHubDeviceCode?>(null) }
     var deviceFlowBusy by remember { mutableStateOf(false) }
+    var driveStatus by remember { mutableStateOf("") }
+    var driveBusy by remember { mutableStateOf(false) }
+    var driveZipList by remember { mutableStateOf<List<DriveBackupItem>>(emptyList()) }
+    var showDriveZipDialog by remember { mutableStateOf(false) }
+    var pendingDriveAction by remember { mutableStateOf<(suspend (String) -> Unit)?>(null) }
+
+    LaunchedEffect(account?.email, account?.displayName) {
+        if (account != null) {
+            withContext(Dispatchers.IO) { GoogleDriveHelper.syncGitIdentity(internalWorkspace, account) }
+        }
+    }
+
+    val driveConsentLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { res ->
+        val action = pendingDriveAction
+        pendingDriveAction = null
+        val tokRes = GoogleDriveHelper.tokenFromConsentIntent(ctx, res.resultCode, res.data)
+        tokRes.onSuccess { token ->
+            if (action != null) {
+                scope.launch {
+                    driveBusy = true
+                    try { action(token) } finally { driveBusy = false }
+                }
+            }
+        }.onFailure { err ->
+            driveBusy = false
+            driveStatus = err.message ?: "Autorizacao cancelada."
+            Toast.makeText(ctx, driveStatus, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun runWithDriveToken(block: suspend (String) -> Unit) {
+        if (account == null) {
+            Toast.makeText(ctx, "Entre com sua conta Google primeiro.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (driveBusy) return
+        driveBusy = true
+        scope.launch {
+            when (val auth = GoogleDriveHelper.authorizeDrive(ctx)) {
+                is DriveAuthOutcome.Token -> {
+                    try { block(auth.accessToken) } finally { driveBusy = false }
+                }
+                is DriveAuthOutcome.NeedsConsent -> {
+                    pendingDriveAction = block
+                    driveBusy = false
+                    driveConsentLauncher.launch(IntentSenderRequest.Builder(auth.intentSender).build())
+                }
+                is DriveAuthOutcome.Error -> {
+                    driveBusy = false
+                    driveStatus = auth.message
+                    Toast.makeText(ctx, auth.message, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
     var devicePollJob by remember { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(Unit) {
@@ -1373,7 +1438,7 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                     EmbeddedTermuxPty(
                         workspacePath = internalWorkspace.absolutePath,
                         prefixPath = prefixDir.absolutePath,
-                        envMap = buildEnvMap(vault),
+                        envMap = buildEnvMap(vault, account),
                         bridgeEnvJson = vault.exportEnvJson(),
                         onBackToChat = { activeTab = Tab.CHAT },
                         onToast = { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show() }
@@ -2082,6 +2147,8 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
             mcpBusy = mcpBusy,
             account = account,
             oauthStatus = oauthStatus,
+            driveStatus = driveStatus,
+            driveBusy = driveBusy,
             deviceCode = deviceCode,
             deviceFlowBusy = deviceFlowBusy,
             prefixPath = prefixDir.absolutePath,
@@ -2158,7 +2225,184 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                 scope.launch {
                     GoogleAuthHelper.signOut(ctx)
                     account = null
+                    driveStatus = ""
                     Toast.makeText(ctx, "Conta Google desconectada.", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onDriveBackup = { masterPass ->
+                runWithDriveToken { token ->
+                    driveStatus = "Enviando backup..."
+                    val payload = JSONObject()
+                        .put("version", 1)
+                        .put("updatedAt", System.currentTimeMillis())
+                        .put("active_provider", activeProvider.id)
+                        .put("active_model", activeModel)
+                        .put("custom_instruction", customInstruction)
+                        .put("skill_mode", skillMode.name)
+                        .put("cascade_queue", OrchestratorCodec.encodeCascade(cascadeList))
+                        .put("mcp_servers", OrchestratorCodec.encodeMcpServers(mcpServers))
+                        .put("sessions_json", HistoryStore.exportSessionsJson(ctx, account?.email))
+                    if (masterPass.isNotBlank()) {
+                        payload.put("vault_enc", GoogleDriveHelper.encryptVaultJson(vault.exportEnvJson(), masterPass))
+                    }
+                    GoogleDriveHelper.backupToAppData(token, payload.toString())
+                        .onSuccess { msg ->
+                            driveStatus = msg
+                            Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+                        }
+                        .onFailure { err ->
+                            driveStatus = err.message ?: "Falha no backup."
+                            Toast.makeText(ctx, driveStatus, Toast.LENGTH_LONG).show()
+                        }
+                }
+            },
+            onDriveRestore = { masterPass ->
+                runWithDriveToken { token ->
+                    driveStatus = "Restaurando backup..."
+                    GoogleDriveHelper.restoreFromAppData(token)
+                        .onSuccess { raw ->
+                            val obj = JSONObject(raw)
+                            val provId = obj.optString("active_provider", activeProvider.id)
+                            val prov = AiProvider.fromId(provId)
+                            val mdl = obj.optString("active_model", activeModel).ifBlank { activeModel }
+                            val instr = obj.optString("custom_instruction", customInstruction)
+                            val modeName = obj.optString("skill_mode", skillMode.name)
+                            val nextMode = runCatching { SkillMode.valueOf(modeName) }.getOrDefault(skillMode)
+                            val nextCascade = OrchestratorCodec.decodeCascade(obj.optString("cascade_queue", ""))
+                            val nextMcp = OrchestratorCodec.decodeMcpServers(obj.optString("mcp_servers", ""))
+                            activeProvider = prov
+                            activeModel = mdl
+                            customInstruction = instr
+                            skillMode = nextMode
+                            cascadeList = nextCascade
+                            mcpServers = nextMcp
+                            appPrefs.edit()
+                                .putString("active_provider", prov.id)
+                                .putString("active_model", mdl)
+                                .putString("custom_instruction", instr)
+                                .putString("skill_mode", nextMode.name)
+                                .putString("cascade_queue", OrchestratorCodec.encodeCascade(nextCascade))
+                                .putString("mcp_servers", OrchestratorCodec.encodeMcpServers(nextMcp))
+                                .apply()
+                            val sessJson = obj.optString("sessions_json", "")
+                            if (sessJson.isNotBlank()) {
+                                savedSessions = HistoryStore.importSessionsJson(ctx, account?.email, sessJson)
+                            }
+                            var extraMsg = ""
+                            val vaultEnc = obj.optString("vault_enc", "")
+                            if (vaultEnc.isNotBlank()) {
+                                if (masterPass.isNotBlank()) {
+                                    GoogleDriveHelper.decryptVaultJson(vaultEnc, masterPass)
+                                        .onSuccess { plainVault ->
+                                            val kv = JSONObject(plainVault)
+                                            kv.keys().forEach { k -> vault.put(k, kv.optString(k, "")) }
+                                            vaultKeys = vault.listKeys()
+                                            extraMsg = " + chaves restauradas."
+                                        }
+                                        .onFailure { extraMsg = " (senha incorreta para chaves)." }
+                                } else {
+                                    extraMsg = " (informe a senha para restaurar chaves)."
+                                }
+                            }
+                            driveStatus = "Backup restaurado$extraMsg"
+                            Toast.makeText(ctx, driveStatus, Toast.LENGTH_LONG).show()
+                        }
+                        .onFailure { err ->
+                            driveStatus = err.message ?: "Falha ao restaurar."
+                            Toast.makeText(ctx, driveStatus, Toast.LENGTH_LONG).show()
+                        }
+                }
+            },
+            onDriveExportZip = {
+                runWithDriveToken { token ->
+                    driveStatus = "Compactando projeto..."
+                    val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault()).format(Date())
+                    val zipName = "ferrox_${stamp}.zip"
+                    val tmpZip = File(ctx.cacheDir, zipName)
+                    val zipRes = NativeCore.exportWorkspaceZip(internalWorkspace.absolutePath, tmpZip.absolutePath)
+                    if (!zipRes.ok || !tmpZip.exists()) {
+                        driveStatus = zipRes.output
+                        Toast.makeText(ctx, driveStatus, Toast.LENGTH_LONG).show()
+                        return@runWithDriveToken
+                    }
+                    driveStatus = "Enviando $zipName..."
+                    GoogleDriveHelper.uploadProjectZip(token, tmpZip, zipName)
+                        .onSuccess { msg ->
+                            driveStatus = msg
+                            Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+                        }
+                        .onFailure { err ->
+                            driveStatus = err.message ?: "Falha ao enviar ZIP."
+                            Toast.makeText(ctx, driveStatus, Toast.LENGTH_LONG).show()
+                        }
+                    runCatching { tmpZip.delete() }
+                }
+            },
+            onDriveListZips = {
+                runWithDriveToken { token ->
+                    driveStatus = "Listando backups..."
+                    GoogleDriveHelper.listProjectZips(token)
+                        .onSuccess { list ->
+                            driveZipList = list
+                            if (list.isEmpty()) {
+                                driveStatus = "Nenhum .zip encontrado no Drive."
+                                Toast.makeText(ctx, driveStatus, Toast.LENGTH_SHORT).show()
+                            } else {
+                                driveStatus = "${list.size} backup(s) encontrado(s)."
+                                showDriveZipDialog = true
+                            }
+                        }
+                        .onFailure { err ->
+                            driveStatus = err.message ?: "Falha ao listar ZIPs."
+                            Toast.makeText(ctx, driveStatus, Toast.LENGTH_LONG).show()
+                        }
+                }
+            },
+            onDriveExportDocs = {
+                runWithDriveToken { token ->
+                    driveStatus = "Exportando para Docs..."
+                    val stamp = SimpleDateFormat("dd-MM HH-mm", Locale.getDefault()).format(Date())
+                    val readmeFile = File(internalWorkspace, "README.md")
+                    val content = when {
+                        messages.isNotEmpty() -> messages.joinToString("
+
+") { "[${it.role.uppercase()}]
+${it.text}" }
+                        readmeFile.exists() -> readmeFile.readText(Charsets.UTF_8)
+                        else -> "Projeto Ferrox"
+                    }
+                    GoogleDriveHelper.exportAsGoogleDoc(token, "Ferrox $stamp", content)
+                        .onSuccess { url ->
+                            driveStatus = "Doc criado no Drive."
+                            runCatching {
+                                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            }
+                        }
+                        .onFailure { err ->
+                            driveStatus = err.message ?: "Falha ao exportar Docs."
+                            Toast.makeText(ctx, driveStatus, Toast.LENGTH_LONG).show()
+                        }
+                }
+            },
+            onDriveExportColab = {
+                runWithDriveToken { token ->
+                    driveStatus = "Exportando para Colab..."
+                    val code = editorDiskContent.ifBlank {
+                        "# Ferrox -> Google Colab
+print('Hello from Ferrox!')"
+                    }
+                    val title = editorPath?.substringAfterLast('/')?.substringBeforeLast('.')?.ifBlank { "ferrox_notebook" } ?: "ferrox_notebook"
+                    GoogleDriveHelper.exportAsColabNotebook(token, title, code)
+                        .onSuccess { url ->
+                            driveStatus = "Notebook aberto no Colab."
+                            runCatching {
+                                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            }
+                        }
+                        .onFailure { err ->
+                            driveStatus = err.message ?: "Falha ao exportar Colab."
+                            Toast.makeText(ctx, driveStatus, Toast.LENGTH_LONG).show()
+                        }
                 }
             },
             onStartGitHubDeviceFlow = {
@@ -2232,6 +2476,47 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                         onOpenTerms = { showTermsDialog = true },
             onOpenLicensesTab = { activeTab = Tab.ABOUT },
             onClose = { showSettingsOverlay = false }
+        )
+    }
+
+    if (showDriveZipDialog) {
+        AlertDialog(
+            onDismissRequest = { showDriveZipDialog = false },
+            containerColor = SurfaceBg,
+            title = { Text("Backups .zip no Drive", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    driveZipList.forEach { item ->
+                        OutlinedButton(
+                            onClick = {
+                                showDriveZipDialog = false
+                                runWithDriveToken { token ->
+                                    driveStatus = "Baixando ${item.name}..."
+                                    GoogleDriveHelper.downloadAndExtractZip(token, item.id, internalWorkspace)
+                                        .onSuccess { count ->
+                                            refreshFiles()
+                                            driveStatus = "$count arquivo(s) restaurado(s) de ${item.name}."
+                                            Toast.makeText(ctx, driveStatus, Toast.LENGTH_LONG).show()
+                                        }
+                                        .onFailure { err ->
+                                            driveStatus = err.message ?: "Falha ao restaurar ZIP."
+                                            Toast.makeText(ctx, driveStatus, Toast.LENGTH_LONG).show()
+                                        }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Text(item.name, color = TextPrimary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${item.modifiedTime} · ${(item.sizeBytes / 1024).coerceAtLeast(1)} KB", color = TextSecondary, fontSize = 10.sp)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDriveZipDialog = false }) { Text("Fechar", color = TextSecondary) }
+            }
         )
     }
 
