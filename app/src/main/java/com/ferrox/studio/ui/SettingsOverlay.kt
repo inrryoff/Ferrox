@@ -166,8 +166,7 @@ fun SettingsOverlay(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Ferrox · Configuracoes & Cofre", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                        Text("Orquestrador 4 Camadas · MCP · Secrets AES-256-GCM · \$PREFIX", color = TextSecondary, fontSize = 11.sp)
+                        Text("Configuracoes", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     }
                     IconButton(onClick = onClose) {
                         Icon(Icons.Default.Close, "Fechar configuracoes", tint = TextPrimary)
@@ -182,8 +181,8 @@ fun SettingsOverlay(
                     item {
                         SectionHeader(
                             icon = Icons.Default.AutoAwesome,
-                            title = "Provedores de IA (2 campos)",
-                            subtitle = "Cole sua chave de API: identificamos Gemini, Claude, OpenAI, OpenRouter ou Groq sem gastar tokens."
+                            title = "Provedores de IA",
+                            subtitle = ""
                         )
                         Spacer(Modifier.height(8.dp))
                         Column(
@@ -307,7 +306,7 @@ fun SettingsOverlay(
                                     }
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = ElevatedBg), modifier = Modifier.fillMaxWidth()
-                            ) { Text("Salvar IA Local e Ativar", color = AccentCyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                            ) { Text("Salvar IA Local", color = AccentCyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
                         }
                         Spacer(Modifier.height(8.dp))
                         OutlinedTextField(
@@ -321,8 +320,8 @@ fun SettingsOverlay(
                         HorizontalDivider(color = HairlineBorder, modifier = Modifier.padding(vertical = 4.dp))
                         SectionHeader(
                             icon = Icons.Default.Layers,
-                            title = "Motor de Fallback em Cascata",
-                            subtitle = "Se o modelo principal falhar (429/500/offline ou 2 erros de tool), troca silenciosamente para o proximo."
+                            title = "Fallback",
+                            subtitle = ""
                         )
                         Spacer(Modifier.height(6.dp))
                         val providerChoices = AiProvider.entries
@@ -385,8 +384,8 @@ fun SettingsOverlay(
                         HorizontalDivider(color = HairlineBorder, modifier = Modifier.padding(vertical = 4.dp))
                         SectionHeader(
                             icon = Icons.Default.Hub,
-                            title = "Servidores MCP (stdio / SSE)",
-                            subtitle = "Qualquer modelo aciona tools externas via buscar_ferramentas e executar_mcp."
+                            title = "MCP",
+                            subtitle = ""
                         )
                         Spacer(Modifier.height(6.dp))
                         Column(
@@ -446,8 +445,8 @@ fun SettingsOverlay(
                         HorizontalDivider(color = HairlineBorder, modifier = Modifier.padding(vertical = 4.dp))
                         SectionHeader(
                             icon = Icons.Default.Key,
-                            title = "Cofre AES-256-GCM (Secrets para APIs Externas)",
-                            subtitle = "Adicione chaves de servicos externos (Stripe, Supabase, Maps). A IA recebe apenas os nomes (\$VAR) para scripts e apps."
+                            title = "APIs e Secrets",
+                            subtitle = ""
                         )
                         Spacer(Modifier.height(8.dp))
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -498,7 +497,7 @@ fun SettingsOverlay(
                             colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald), modifier = Modifier.fillMaxWidth()
                         ) {
                             Icon(Icons.Default.Security, null, tint = Color(0xFF1F0D04), modifier = Modifier.size(16.dp))
-                            Text("  Salvar cifrado no Cofre", color = Color(0xFF1F0D04), fontWeight = FontWeight.SemiBold)
+                            Text("  Salvar", color = Color(0xFF1F0D04), fontWeight = FontWeight.SemiBold)
                         }
                     }
 
@@ -521,8 +520,8 @@ fun SettingsOverlay(
                         HorizontalDivider(color = HairlineBorder, modifier = Modifier.padding(vertical = 4.dp))
                         SectionHeader(
                             icon = Icons.Default.AccountCircle,
-                            title = "Contas Google (GMS) & GitHub (git push/pull)",
-                            subtitle = "Google Login identifica sua conta no app (nao libera API do Gemini — para modelos Gemini use sua API Key em IA Online). GitHub libera git clone/pull/push."
+                            title = "Contas",
+                            subtitle = "Login Google identifica sua conta (nao libera API do Gemini)."
                         )
                         Spacer(Modifier.height(8.dp))
                         Column(
@@ -584,7 +583,7 @@ fun SettingsOverlay(
                                 }
                             } else {
                                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    Text("GitHub conectado (git clone/pull/push ativos)", color = AccentEmerald, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                    Text("GitHub conectado", color = AccentEmerald, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                                     TextButton(onClick = {
                                         onRemoveSecret("OAUTH_GITHUB_ACCESS_TOKEN")
                                         onRemoveSecret("GITHUB_TOKEN")
@@ -652,8 +651,8 @@ fun SettingsOverlay(
                         HorizontalDivider(color = HairlineBorder, modifier = Modifier.padding(vertical = 4.dp))
                         SectionHeader(
                             icon = Icons.Default.SystemUpdateAlt,
-                            title = "Ambiente \$PREFIX, Git & Gerenciador pkg",
-                            subtitle = "Pacotes em: $prefixPath · git nativo em Rust ativo."
+                            title = "Terminal e Pacotes",
+                            subtitle = "$prefixPath"
                         )
                         Spacer(Modifier.height(8.dp))
                         Button(
@@ -721,6 +720,8 @@ private fun SectionHeader(
             Icon(icon, null, tint = AccentEmerald, modifier = Modifier.size(17.dp))
             Text(title, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
         }
-        Text(subtitle, color = TextSecondary, fontSize = 11.5.sp, lineHeight = 16.sp)
+        if (subtitle.isNotBlank()) {
+            Text(subtitle, color = TextSecondary, fontSize = 11.sp, lineHeight = 15.sp)
+        }
     }
 }

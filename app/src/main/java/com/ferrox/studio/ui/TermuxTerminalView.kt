@@ -158,18 +158,27 @@ private fun ensurePrefixLayout(workspacePath: String, prefixPath: String): File 
           printf '\033]2;Ferrox PTY\007'
           return "${'$'}{_code:-0}"
         }
+        _ferrox_run_tool() {
+          _t="$1"; shift
+          _b="${'$'}PREFIX/bin/${'$'}_t"
+          if [ -x "${'$'}_b" ] && ! grep -q "Ferrox Rust built-in shim" "${'$'}_b" 2>/dev/null; then
+            "${'$'}_b" "${'$'}@"
+          else
+            _ferrox_bridge "${'$'}_t" "${'$'}@"
+          fi
+        }
         pkg() { _ferrox_bridge pkg "${'$'}@"; }
         apt() { _ferrox_bridge apt "${'$'}@"; }
         apt-get() { _ferrox_bridge apt-get "${'$'}@"; }
-        zip() { _ferrox_bridge zip "${'$'}@"; }
-        unzip() { _ferrox_bridge unzip "${'$'}@"; }
-        sha256sum() { _ferrox_bridge sha256sum "${'$'}@"; }
-        git() { _ferrox_bridge git "${'$'}@"; }
-        curl() { _ferrox_bridge curl "${'$'}@"; }
-        wget() { _ferrox_bridge wget "${'$'}@"; }
-        which() { _ferrox_bridge which "${'$'}@"; }
-        uname() { _ferrox_bridge uname "${'$'}@"; }
-        whoami() { _ferrox_bridge whoami "${'$'}@"; }
+        zip() { _ferrox_run_tool zip "${'$'}@"; }
+        unzip() { _ferrox_run_tool unzip "${'$'}@"; }
+        sha256sum() { _ferrox_run_tool sha256sum "${'$'}@"; }
+        git() { _ferrox_run_tool git "${'$'}@"; }
+        curl() { _ferrox_run_tool curl "${'$'}@"; }
+        wget() { _ferrox_run_tool wget "${'$'}@"; }
+        which() { _ferrox_run_tool which "${'$'}@"; }
+        uname() { _ferrox_run_tool uname "${'$'}@"; }
+        whoami() { _ferrox_run_tool whoami "${'$'}@"; }
         if [ -z "${'$'}ZSH_VERSION" ] && [ -z "${'$'}FERROX_NO_ZSH" ] && [ -x "${'$'}PREFIX/bin/zsh" ]; then
           export SHELL="${'$'}PREFIX/bin/zsh"
           exec "${'$'}PREFIX/bin/zsh" -i
@@ -384,6 +393,8 @@ fun EmbeddedTermuxPty(
             "LD_LIBRARY_PATH=$prefixPath/lib",
             "TERMINFO=$prefixPath/share/terminfo",
             "TERMINFO_DIRS=$prefixPath/share/terminfo:/system/etc/terminfo",
+            "SSL_CERT_FILE=$prefixPath/etc/tls/cert.pem",
+            "CURL_CA_BUNDLE=$prefixPath/etc/tls/cert.pem",
             "PS1=~ \$ ",
             "PATH=$prefixPath/bin:/system/bin:/system/xbin",
             "TERM=xterm-256color",
@@ -513,9 +524,9 @@ fun EmbeddedTermuxPty(
             }
             Text(
                 when {
-                    bootstrapBusy -> "Inicializando \$PREFIX + zsh..."
-                    zshActive -> "zsh · Termux PTY · \$PREFIX"
-                    else -> "~ $  Termux PTY · \$PREFIX"
+                    bootstrapBusy -> "Preparando terminal..."
+                    zshActive -> "zsh"
+                    else -> "sh"
                 },
                 color = if (bootstrapBusy) AccentCyan else AccentEmerald,
                 fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f)

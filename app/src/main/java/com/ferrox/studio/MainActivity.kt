@@ -8,6 +8,8 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.view.ViewTreeObserver
+import android.graphics.Rect
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.webkit.WebResourceRequest
@@ -109,6 +111,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -752,8 +755,21 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
         }
     }
 
-    val density = LocalDensity.current
-    val isImeOpen = WindowInsets.ime.getBottom(density) > 0
+    val rootView = LocalView.current
+    var isImeOpen by remember { mutableStateOf(false) }
+    DisposableEffect(rootView) {
+        val listener = ViewTreeObserver.OnGlobalLayoutListener {
+            val rect = Rect()
+            rootView.getWindowVisibleDisplayFrame(rect)
+            val screenH = rootView.rootView.height
+            val kbH = screenH - rect.bottom
+            isImeOpen = screenH > 0 && kbH > screenH * 0.15
+        }
+        rootView.viewTreeObserver.addOnGlobalLayoutListener(listener)
+        onDispose {
+            runCatching { rootView.viewTreeObserver.removeOnGlobalLayoutListener(listener) }
+        }
+    }
     val hideBottomBarForIme = isImeOpen && (activeTab == Tab.TERM || activeTab == Tab.EDITOR)
 
     Scaffold(
@@ -923,7 +939,7 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                             )
                         } else {
                             DropdownMenuItem(
-                                text = { Text("Entrar com Google (GMS)", color = AccentEmerald) },
+                                text = { Text("Entrar com Google", color = AccentEmerald) },
                                 leadingIcon = { Icon(Icons.Default.AccountCircle, null, tint = AccentEmerald) },
                                 onClick = {
                                     accountMenuOpen = false

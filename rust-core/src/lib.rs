@@ -505,6 +505,15 @@ fn unpack_deb_into_prefix(deb_bytes: &[u8], prefix: &Path) -> Result<(Vec<String
             e.take(MAX_ARCHIVE_BYTES).read_to_end(&mut buf).map_err(|err| err.to_string())?;
             let is_elf = buf.starts_with(b"\x7fELF");
             if is_elf && stripped.starts_with("bin/") { elf_bins += 1; }
+            if !is_elf && buf.len() <= 512 * 1024 && !buf.contains(&0) {
+                if let Ok(text) = String::from_utf8(buf.clone()) {
+                    let old_p = "/data/data/com.termux/files/usr";
+                    if text.contains(old_p) {
+                        let new_p = prefix.to_string_lossy();
+                        buf = text.replace(old_p, &new_p).into_bytes();
+                    }
+                }
+            }
             fs::write(&dst, &buf).map_err(|err| err.to_string())?;
             let should_exec = stripped.starts_with("bin/") || stripped.starts_with("libexec/") || is_elf || buf.starts_with(b"#!") || (hdr_mode & 0o111 != 0);
             let _ = fs::set_permissions(&dst, fs::Permissions::from_mode(if should_exec { 0o755 } else { 0o644 }));
@@ -1774,16 +1783,17 @@ fn run_bootstrap_command(prefix: &Path, args: &[String]) -> (bool, String) {
         "Ferrox Termux Bootstrap ativo ($PREFIX). Comandos nativos: git, pkg, apt, curl, wget, tar, zip, unzip, sha256sum.\n",
     );
 
-    let tools = [
+    // Remove shims vazios antigos para nao mascarar binarios reais instalados em $PREFIX/bin
+    let legacy_tools = [
         "git", "pkg", "apt", "curl", "wget", "zip", "unzip", "tar", "sha256sum", "which",
         "uname", "whoami", "bootstrap",
     ];
-    for tool in tools {
+    for tool in legacy_tools {
         let bin_file = prefix.join("bin").join(tool);
-        if force || !bin_file.exists() {
-            let shim = format!("#!/system/bin/sh\n# Ferrox Rust built-in shim ({tool})\nexec printf ''\n");
-            let _ = fs::write(&bin_file, shim);
-            let _ = fs::set_permissions(&bin_file, fs::Permissions::from_mode(0o755));
+        if let Ok(txt) = fs::read_to_string(&bin_file) {
+            if txt.contains("Ferrox Rust built-in shim") {
+                let _ = fs::remove_file(&bin_file);
+            }
         }
     }
 
