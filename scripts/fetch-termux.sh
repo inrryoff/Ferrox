@@ -19,6 +19,13 @@ rm -rf "$DEST_DIR"
 mkdir -p "$DEST_DIR"
 cp -r "$TMP_DIR/termux-app/terminal-emulator" "$DEST_DIR/terminal-emulator"
 cp -r "$TMP_DIR/termux-app/terminal-view" "$DEST_DIR/terminal-view"
+if [ -f "$TMP_DIR/termux-app/app/dev_keystore.jks" ]; then
+  cp "$TMP_DIR/termux-app/app/dev_keystore.jks" "app/termux-shared.jks"
+  echo "Keystore Termux copiada (dev_keystore.jks -> app/termux-shared.jks)"
+elif [ -f "$TMP_DIR/termux-app/app/testkey_untrusted.jks" ]; then
+  cp "$TMP_DIR/termux-app/app/testkey_untrusted.jks" "app/termux-shared.jks"
+  echo "Keystore Termux copiada (testkey_untrusted.jks -> app/termux-shared.jks)"
+fi
 
 echo "[2/3] Ajustando manifests para AGP 8.8 (namespace)..."
 for mod in terminal-emulator terminal-view; do

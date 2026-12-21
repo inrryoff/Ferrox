@@ -63,6 +63,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
+import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
 
 private fun ensurePrefixLayout(workspacePath: String, prefixPath: String): File {
@@ -209,6 +210,59 @@ private fun ensurePrefixLayout(workspacePath: String, prefixPath: String): File 
     return shrc
 }
 
+private data class NativeTermuxEnv(
+    val prefix: File,
+    val home: File,
+    val shell: File
+)
+
+private fun detectNativeTermuxEnv(): NativeTermuxEnv? = runCatching {
+    val prefix = File("/data/data/com.termux/files/usr")
+    val home = File("/data/data/com.termux/files/home")
+    if (!prefix.isDirectory || !prefix.canRead()) return@runCatching null
+    val shell = listOf("zsh", "bash", "login", "sh")
+        .map { File(prefix, "bin/$it") }
+        .firstOrNull { it.isFile && it.canExecute() }
+        ?: return@runCatching null
+    NativeTermuxEnv(prefix = prefix, home = home, shell = shell)
+}.getOrNull()
+
+object TermuxSessionController {
+    private val ANSI_REGEX = Regex("\u001B\[[0-?]*[ -/]*[@-~]|\u001B\][^\u0007]*\u0007")
+    @Volatile
+    private var sessionRef: WeakReference<TerminalSession>? = null
+
+    fun attach(session: TerminalSession) {
+        sessionRef = WeakReference(session)
+    }
+
+    fun detach(session: TerminalSession) {
+        if (sessionRef?.get() === session) {
+            sessionRef = null
+        }
+    }
+
+    fun isAttached(): Boolean = sessionRef?.get()?.isRunning == true
+
+    fun writeCommand(command: String): Boolean {
+        val s = sessionRef?.get() ?: return false
+        return runCatching {
+            s.write(if (command.endsWith("\n")) command else command + "\n")
+            true
+        }.getOrDefault(false)
+    }
+
+    fun getCleanTranscript(maxLines: Int = 120): String {
+        val s = sessionRef?.get() ?: return ""
+        val raw = runCatching { s.emulator?.screen?.transcriptText.orEmpty() }.getOrDefault("")
+        val clean = ANSI_REGEX.replace(raw, "").replace("\r", "")
+        return clean.lines()
+            .filter { it.isNotBlank() }
+            .takeLast(maxLines)
+            .joinToString("\n")
+    }
+}
+
 private fun relPathFromPwd(workspacePath: String, pwd: String): String {
     val ws = runCatching { File(workspacePath).canonicalPath }.getOrDefault(workspacePath)
     val cur = runCatching { File(pwd).canonicalPath }.getOrDefault(pwd)
@@ -234,8 +288,10 @@ fun EmbeddedTermuxPty(
     var terminalViewRef by remember { mutableStateOf<TerminalView?>(null) }
     var bootstrapBusy by remember { mutableStateOf(false) }
 
-    val shrcFile = remember(workspacePath, prefixPath, sessionSeed) {
-        ensurePrefixLayout(workspacePath, prefixPath)
+    val nativeTermux = remember(sessionSeed) { detectNativeTermuxEnv() }
+
+    val shrcFile = remember(workspacePath, prefixPath, sessionSeed, nativeTermux) {
+        if (nativeTermux == null) ensurePrefixLayout(workspacePath, prefixPath) else null
     }
 
     val envJsonString = remember(envMap, bridgeEnvJson) {
@@ -245,7 +301,8 @@ fun EmbeddedTermuxPty(
         }.toString()
     }
 
-    LaunchedEffect(prefixPath) {
+    LaunchedEffect(prefixPath, nativeTermux) {
+        if (nativeTermux != null) return@LaunchedEffect
         val marker = File(prefixPath, ".ferrox_bootstrapped")
         val zshBin = File(prefixPath, "bin/zsh")
         val terminfoFile = File(prefixPath, "share/terminfo/x/xterm-256color")
@@ -320,7 +377,8 @@ fun EmbeddedTermuxPty(
         }
     }
 
-    LaunchedEffect(prefixPath, workspacePath, envJsonString) {
+    LaunchedEffect(prefixPath, workspacePath, envJsonString, nativeTermux) {
+        if (nativeTermux != null) return@LaunchedEffect
         withContext(Dispatchers.IO) {
             val reqFile = File(File(prefixPath, "tmp"), "bridge.req")
             while (isActive) {
@@ -398,39 +456,73 @@ fun EmbeddedTermuxPty(
         }
     }
 
-    val session = remember(workspacePath, prefixPath, sessionSeed) {
-        val baseEnv = mutableListOf(
-            "HOME=$workspacePath",
-            "ZDOTDIR=$workspacePath",
-            "PWD=$workspacePath",
-            "PREFIX=$prefixPath",
-            "TMPDIR=$prefixPath/tmp",
-            "ENV=${shrcFile.absolutePath}",
-            "LD_LIBRARY_PATH=$prefixPath/lib",
-            "TERMINFO=$prefixPath/share/terminfo",
-            "TERMINFO_DIRS=$prefixPath/share/terminfo:/system/etc/terminfo",
-            "SSL_CERT_FILE=$prefixPath/etc/tls/cert.pem",
-            "CURL_CA_BUNDLE=$prefixPath/etc/tls/cert.pem",
-            "PS1=~ \$ ",
-            "PATH=$prefixPath/bin:/system/bin:/system/xbin",
-            "TERM=xterm-256color",
-            "LANG=C.UTF-8"
-        )
-        envMap.forEach { (k, v) ->
-            if (k.matches(Regex("^[A-Za-z_][A-Za-z0-9_]*$")) &&
-                k !in setOf("HOME", "ZDOTDIR", "PWD", "PREFIX", "TMPDIR", "ENV", "LD_LIBRARY_PATH", "PS1", "PATH")
-            ) {
-                baseEnv += "$k=$v"
+    val session = remember(workspacePath, prefixPath, sessionSeed, nativeTermux) {
+        if (nativeTermux != null) {
+            val tPrefix = nativeTermux.prefix.absolutePath
+            val tHome = nativeTermux.home.absolutePath
+            val startDir = if (File(workspacePath).let { it.isDirectory && it.canWrite() }) workspacePath else tHome
+            val baseEnv = mutableListOf(
+                "PREFIX=$tPrefix",
+                "HOME=$tHome",
+                "FERROX_WORKSPACE=$workspacePath",
+                "TMPDIR=$tPrefix/tmp",
+                "LD_LIBRARY_PATH=$tPrefix/lib",
+                "PATH=$tPrefix/bin:$tPrefix/bin/applets",
+                "TERM=xterm-256color",
+                "COLORTERM=truecolor",
+                "LANG=en_US.UTF-8",
+                "TERMUX_VERSION=0.118.3"
+            )
+            envMap.forEach { (k, v) ->
+                if (k.matches(Regex("^[A-Za-z_][A-Za-z0-9_]*$")) &&
+                    k !in setOf("HOME", "ZDOTDIR", "PWD", "PREFIX", "TMPDIR", "ENV", "LD_LIBRARY_PATH", "PS1", "PATH")
+                ) {
+                    baseEnv += "$k=$v"
+                }
             }
+            val shellArgs = if (nativeTermux.shell.name == "login") emptyArray() else arrayOf("-l")
+            TerminalSession(
+                nativeTermux.shell.absolutePath,
+                startDir,
+                shellArgs,
+                baseEnv.toTypedArray(),
+                2000,
+                sessionClient
+            )
+        } else {
+            val baseEnv = mutableListOf(
+                "HOME=$workspacePath",
+                "ZDOTDIR=$workspacePath",
+                "PWD=$workspacePath",
+                "PREFIX=$prefixPath",
+                "TMPDIR=$prefixPath/tmp",
+                "ENV=${shrcFile!!.absolutePath}",
+                "LD_LIBRARY_PATH=$prefixPath/lib",
+                "TERMINFO=$prefixPath/share/terminfo",
+                "TERMINFO_DIRS=$prefixPath/share/terminfo:/system/etc/terminfo",
+                "SSL_CERT_FILE=$prefixPath/etc/tls/cert.pem",
+                "CURL_CA_BUNDLE=$prefixPath/etc/tls/cert.pem",
+                "PS1=~ \$ ",
+                "PATH=$prefixPath/bin:/system/bin:/system/xbin",
+                "TERM=xterm-256color",
+                "LANG=C.UTF-8"
+            )
+            envMap.forEach { (k, v) ->
+                if (k.matches(Regex("^[A-Za-z_][A-Za-z0-9_]*$")) &&
+                    k !in setOf("HOME", "ZDOTDIR", "PWD", "PREFIX", "TMPDIR", "ENV", "LD_LIBRARY_PATH", "PS1", "PATH")
+                ) {
+                    baseEnv += "$k=$v"
+                }
+            }
+            TerminalSession(
+                "/system/bin/sh",
+                workspacePath,
+                arrayOf("-i"),
+                baseEnv.toTypedArray(),
+                2000,
+                sessionClient
+            )
         }
-        TerminalSession(
-            "/system/bin/sh",
-            workspacePath,
-            arrayOf("-i"),
-            baseEnv.toTypedArray(),
-            2000,
-            sessionClient
-        )
     }
 
     val viewClient = remember(context) {
@@ -520,7 +612,9 @@ fun EmbeddedTermuxPty(
     }
 
     DisposableEffect(session) {
+        TermuxSessionController.attach(session)
         onDispose {
+            TermuxSessionController.detach(session)
             runCatching { session.finishIfRunning() }
         }
     }
@@ -540,9 +634,10 @@ fun EmbeddedTermuxPty(
             }
             Text(
                 when {
+                    nativeTermux != null -> "Termux · ${nativeTermux.shell.name}"
                     bootstrapBusy -> "Preparando terminal..."
-                    zshActive -> "zsh"
-                    else -> "sh"
+                    zshActive -> "Sandbox · zsh"
+                    else -> "Sandbox · sh"
                 },
                 color = if (bootstrapBusy) AccentCyan else AccentEmerald,
                 fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f)

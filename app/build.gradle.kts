@@ -48,18 +48,47 @@ android {
                 keyPassword = kPass
             }
         }
+        create("termuxShared") {
+            val ksFile = file("termux-shared.jks")
+            if (ksFile.exists()) {
+                storeFile = ksFile
+                storePassword = "xrj45yWGLbsO7W0v"
+                keyAlias = "alias"
+                keyPassword = "xrj45yWGLbsO7W0v"
+            }
+        }
     }
-    buildTypes {
-        release {
-            isMinifyEnabled = true
-            isShrinkResources = true
-            isDebuggable = false
+
+    flavorDimensions += "channel"
+    productFlavors {
+        create("github") {
+            dimension = "channel"
+            val termuxKs = file("termux-shared.jks")
+            signingConfig = if (termuxKs.exists()) {
+                signingConfigs.getByName("termuxShared")
+            } else {
+                signingConfigs.getByName("debug")
+            }
+        }
+        create("fdroid") {
+            dimension = "channel"
             val relKs = file("ferrox-release.jks")
             signingConfig = if (relKs.exists() && readProp("KEYSTORE_PASSWORD").isNotEmpty()) {
                 signingConfigs.getByName("release")
             } else {
                 signingConfigs.getByName("debug")
             }
+        }
+    }
+
+    buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debug")
+        }
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            isDebuggable = false
             ndk {
                 debugSymbolLevel = "NONE"
             }
