@@ -1,19 +1,10 @@
-# Bibliotecas Open Source Integradas
+# Creditos e Licencas Open Source — GemAi Studio v0.0.3-beta
 
-O **GemAi Studio (v0.0.1-beta)** integra diretamente no APK final as seguintes bibliotecas open source (sem telemetria e sem trocar de aplicativo):
+**GemAi Studio** — Criado por **Inrry Castro (`inrryoff`)** · Licenca **GNU GPLv3** (`https://www.gnu.org/licenses/gpl-3.0.html`).
 
-1. **Rosemoe/sora-editor** (`io.github.rosemoe:editor:0.24.4`)
-   - Repositorio: https://github.com/Rosemoe/sora-editor
-   - Licenca: LGPL-2.1
-
-2. **termux/termux-app** (`terminal-emulator` + `terminal-view`, tag `v0.118.3`)
-   - Repositorio: https://github.com/termux/termux-app
-   - Licenca: GPL-3.0 / Apache-2.0 (modulos `terminal-emulator` e `terminal-view`)
-
-3. **openid/appauth-android** (`net.openid:appauth:0.11.1`)
-   - Repositorio: https://github.com/openid/appauth-android
-   - Licenca: Apache-2.0
-
-4. **noties/markwon** (`io.noties.markwon:*:4.6.2`)
-   - Repositorio: https://github.com/noties/markwon
-   - Licenca: Apache-2.0
+Bibliotecas integradas no projeto:
+1. **termux/termux-app (`v0.118.3`)** — GNU GPLv3 (`https://github.com/termux/termux-app`)
+2. **Rosemoe/sora-editor (`0.24.4`)** — LGPL-2.1 (`https://github.com/Rosemoe/sora-editor`)
+3. **openid/appauth-android (`0.11.1`)** — Apache-2.0 (`https://github.com/openid/appauth-android`)
+4. **noties/markwon (`4.6.2`)** — Apache-2.0 (`https://github.com/noties/markwon`)
+5. **Rust Crates (`ureq`, `serde`, `serde_json`, `tar`, `flate2`, `zip`, `lzma-rs`, `sha2`, `hex`, `jni`)** — MIT / Apache-2.0

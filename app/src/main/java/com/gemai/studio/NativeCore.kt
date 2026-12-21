@@ -10,8 +10,20 @@ data class CoreResult(
     val output: String,
     val cwd: String = "",
     val toolActions: List<String> = emptyList(),
+    val traceLog: List<String> = emptyList(),
     val previewHtml: String? = null
 )
+
+data class SearchHit(
+    val path: String,
+    val line: Int,
+    val snippet: String
+)
+
+interface AiJniBridge {
+    fun onProgress(stage: String, detail: String)
+    fun handleSafTool(toolName: String, argsJson: String): String
+}
 
 object NativeCore {
     init {
@@ -21,6 +33,7 @@ object NativeCore {
     @JvmStatic
     private external fun execCommand(
         workspaceDir: String,
+        prefixDir: String,
         cwdRel: String,
         commandLine: String,
         envJson: String
@@ -33,7 +46,9 @@ object NativeCore {
         systemInstruction: String,
         historyJson: String,
         workspaceDir: String,
-        envJson: String
+        prefixDir: String,
+        envJson: String,
+        bridgeObj: AiJniBridge?
     ): String
 
     @JvmStatic
@@ -42,13 +57,20 @@ object NativeCore {
     @JvmStatic
     private external fun computeDiff(oldText: String, newText: String, label: String): String
 
+    @JvmStatic
+    private external fun searchFiles(workspaceDir: String, query: String): String
+
+    @JvmStatic
+    private external fun exportZip(workspaceDir: String, outZipPath: String): String
+
     suspend fun runCommand(
         workspaceDir: String,
+        prefixDir: String,
         cwdRel: String,
         commandLine: String,
         envJson: String
     ): CoreResult = withContext(Dispatchers.IO) {
-        val raw = execCommand(workspaceDir, cwdRel, commandLine, envJson)
+        val raw = execCommand(workspaceDir, prefixDir, cwdRel, commandLine, envJson)
         parseResult(raw)
     }
 
@@ -58,9 +80,20 @@ object NativeCore {
         systemInstruction: String,
         historyJson: String,
         workspaceDir: String,
-        envJson: String
+        prefixDir: String,
+        envJson: String,
+        bridge: AiJniBridge? = null
     ): CoreResult = withContext(Dispatchers.IO) {
-        val raw = callGemini(apiKey, model, systemInstruction, historyJson, workspaceDir, envJson)
+        val raw = callGemini(
+            apiKey,
+            model,
+            systemInstruction,
+            historyJson,
+            workspaceDir,
+            prefixDir,
+            envJson,
+            bridge
+        )
         parseResult(raw)
     }
 
@@ -77,6 +110,40 @@ object NativeCore {
             }.getOrDefault("Falha ao calcular diff.")
         }
 
+    suspend fun searchWorkspace(workspaceDir: String, query: String): List<SearchHit> =
+        withContext(Dispatchers.IO) {
+            if (query.isBlank()) return@withContext emptyList()
+            runCatching {
+                val obj = JSONObject(searchFiles(workspaceDir, query))
+                val arr = obj.optJSONArray("hits") ?: return@withContext emptyList()
+                val out = mutableListOf<SearchHit>()
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    out += SearchHit(
+                        path = item.optString("path", ""),
+                        line = item.optInt("line", 1),
+                        snippet = item.optString("snippet", "")
+                    )
+                }
+                out
+            }.getOrDefault(emptyList())
+        }
+
+    suspend fun exportWorkspaceZip(workspaceDir: String, outZipPath: String): CoreResult =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val obj = JSONObject(exportZip(workspaceDir, outZipPath))
+                if (obj.optBoolean("ok", false)) {
+                    val n = obj.optInt("count", 0)
+                    CoreResult(true, "Projeto exportado ($n arquivo(s)).")
+                } else {
+                    CoreResult(false, obj.optString("error", "Falha ao gerar arquivo ZIP."))
+                }
+            }.getOrElse {
+                CoreResult(false, "Erro ao compactar projeto para ZIP.")
+            }
+        }
+
     private fun parseResult(raw: String): CoreResult {
         return runCatching {
             val obj = JSONObject(raw)
@@ -84,6 +151,11 @@ object NativeCore {
             val arr: JSONArray? = obj.optJSONArray("toolActions")
             if (arr != null) {
                 for (i in 0 until arr.length()) actions += arr.optString(i)
+            }
+            val traces = mutableListOf<String>()
+            val traceArr: JSONArray? = obj.optJSONArray("traceLog")
+            if (traceArr != null) {
+                for (i in 0 until traceArr.length()) traces += traceArr.optString(i)
             }
             val preview = if (obj.isNull("previewHtml")) {
                 null
@@ -96,17 +168,19 @@ object NativeCore {
                     output = obj.optString("output", ""),
                     cwd = obj.optString("cwd", ""),
                     toolActions = actions,
+                    traceLog = traces,
                     previewHtml = preview
                 )
             } else {
                 CoreResult(
                     ok = false,
-                    output = obj.optString("error", obj.optString("output", "Erro no nucleo Rust.")),
-                    cwd = obj.optString("cwd", "")
+                    output = obj.optString("error", obj.optString("output", "Erro no motor nativo.")),
+                    cwd = obj.optString("cwd", ""),
+                    traceLog = traces
                 )
             }
         }.getOrElse {
-            CoreResult(false, "Falha ao interpretar retorno nativo.")
+            CoreResult(false, "Nao foi possivel ler a resposta do motor nativo.")
         }
     }
 }

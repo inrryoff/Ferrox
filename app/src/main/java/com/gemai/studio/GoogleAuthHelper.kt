@@ -43,11 +43,20 @@ object GoogleAuthHelper {
         ed.apply()
     }
 
-    suspend fun signIn(context: Context): Result<GoogleAccountSummary> {
-        val clientId = BuildConfig.GOOGLE_WEB_CLIENT_ID.trim()
+    fun effectiveClientId(vault: SecurityVault): String {
+        val fromVault = vault.get("GOOGLE_WEB_CLIENT_ID").trim()
+        if (fromVault.isNotEmpty()) return fromVault
+        return BuildConfig.GOOGLE_WEB_CLIENT_ID.trim()
+    }
+
+    suspend fun signIn(context: Context, vault: SecurityVault): Result<GoogleAccountSummary> {
+        val clientId = effectiveClientId(vault)
         if (clientId.isEmpty()) {
             return Result.failure(
-                IllegalStateException("Configure GOOGLE_WEB_CLIENT_ID em Secrets do GitHub Actions ou local.properties.")
+                IllegalStateException(
+                    "Defina GOOGLE_WEB_CLIENT_ID no Cofre (Configuracoes) ou em Secrets do GitHub. " +
+                        "O login Google GMS e gratuito e nao exige conta de faturamento."
+                )
             )
         }
         return runCatching {

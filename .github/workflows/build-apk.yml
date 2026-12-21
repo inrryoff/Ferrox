@@ -1,4 +1,4 @@
-name: Build GemAi-Studio.apk (v0.0.1-beta)
+name: Build GemAi-Studio.apk (v0.0.3-beta)
 
 on:
   push:

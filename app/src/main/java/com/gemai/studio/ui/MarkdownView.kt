@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -118,7 +119,6 @@ fun MarkdownMessageView(
                         }
                     )
                 }
-
                 is MdBlock.Code -> {
                     val isHtml = block.lang in listOf("html", "htm", "svg") ||
                         block.content.trimStart().startsWith("<!DOCTYPE html", ignoreCase = true) ||
@@ -160,17 +160,19 @@ fun MarkdownMessageView(
                                 Text("Copiar", color = TextSecondary, fontSize = 11.sp)
                             }
                         }
-                        Text(
-                            block.content,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(10.dp),
-                            color = TextPrimary,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp
-                        )
+                        SelectionContainer {
+                            Text(
+                                block.content,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(10.dp),
+                                color = TextPrimary,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp
+                            )
+                        }
                     }
                 }
             }

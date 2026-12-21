@@ -26,8 +26,8 @@ android {
         applicationId = "com.gemai.studio"
         minSdk = 24
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.0.1-beta"
+        versionCode = 3
+        versionName = "0.0.3-beta"
 
         manifestPlaceholders["appAuthRedirectScheme"] = "com.gemai.studio"
 
@@ -57,7 +57,6 @@ android {
         isCoreLibraryDesugaringEnabled = true
     }
 
-
     buildFeatures {
         compose = true
         buildConfig = true
@@ -75,7 +74,6 @@ android {
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
-
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.activity:activity-compose:1.10.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
@@ -105,7 +103,7 @@ dependencies {
     implementation("io.noties.markwon:ext-tables:4.6.2")
     implementation("io.noties.markwon:ext-tasklist:4.6.2")
 
-    // Google Credential Manager (avatar quick login)
+    // Google Credential Manager (free GMS login, no billing account required)
     implementation("androidx.credentials:credentials:1.3.0")
     implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
     implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")

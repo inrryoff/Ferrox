@@ -16,19 +16,29 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SystemUpdateAlt
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
@@ -37,29 +47,150 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.gemai.studio.NativeCore
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
 import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import java.io.File
+
+private fun ensurePrefixLayout(workspacePath: String, prefixPath: String): File {
+    val prefixDir = File(prefixPath).apply { mkdirs() }
+    listOf(
+        "bin",
+        "etc",
+        "lib",
+        "share",
+        "tmp",
+        "var/lib/apt/lists",
+        "var/lib/dpkg",
+        "var/cache/apt/archives"
+    ).forEach { File(prefixDir, it).mkdirs() }
+
+    val shrc = File(workspacePath, ".gemai_shrc")
+    shrc.writeText(
+        """
+        export PREFIX="$prefixPath"
+        export HOME="$workspacePath"
+        export TMPDIR="$prefixPath/tmp"
+        export PATH="$prefixPath/bin:/system/bin:/system/xbin"
+        export PS1='~ $ '
+
+        _gemai_bridge() {
+          _cmd="$1"
+          shift
+          _req="$PREFIX/tmp/bridge.req"
+          _out="$PREFIX/tmp/bridge.out"
+          _rc="$PREFIX/tmp/bridge.rc"
+          _done="$PREFIX/tmp/bridge.done"
+          rm -f "${'$'}_out" "${'$'}_rc" "${'$'}_done"
+          _joined="${'$'}_cmd"
+          for _arg in "${'$'}@"; do
+            case "${'$'}_arg" in
+              *" "*|*"	"*) _joined="${'$'}_joined '${'$'}_arg'" ;;
+              *) _joined="${'$'}_joined ${'$'}_arg" ;;
+            esac
+          done
+          printf '%s\n%s\n' "${'$'}PWD" "${'$'}_joined" > "${'$'}_req"
+          printf '\033]2;__GEMAI_BRIDGE__\007'
+          _n=0
+          while [ ! -f "${'$'}_done" ] && [ "${'$'}_n" -lt 600 ]; do
+            usleep 50000 2>/dev/null || sleep 0.1 2>/dev/null || sleep 1
+            _n=${'$'}((_n + 1))
+          done
+          if [ -f "${'$'}_out" ]; then
+            cat "${'$'}_out"
+          fi
+          _code=0
+          if [ -f "${'$'}_rc" ]; then
+            _code=$(cat "${'$'}_rc" 2>/dev/null)
+          fi
+          rm -f "${'$'}_done"
+          printf '\033]2;GemAi PTY\007'
+          return "${'$'}{_code:-0}"
+        }
+
+        pkg() { _gemai_bridge pkg "${'$'}@"; }
+        apt() { _gemai_bridge apt "${'$'}@"; }
+        zip() { _gemai_bridge zip "${'$'}@"; }
+        unzip() { _gemai_bridge unzip "${'$'}@"; }
+        sha256sum() { _gemai_bridge sha256sum "${'$'}@"; }
+        """.trimIndent() + "\n",
+        Charsets.UTF_8
+    )
+    return shrc
+}
+
+private fun relPathFromPwd(workspacePath: String, pwd: String): String {
+    val ws = runCatching { File(workspacePath).canonicalPath }.getOrDefault(workspacePath)
+    val cur = runCatching { File(pwd).canonicalPath }.getOrDefault(pwd)
+    if (cur == ws) return ""
+    val prefix = ws.trimEnd('/') + "/"
+    return if (cur.startsWith(prefix)) cur.removePrefix(prefix) else ""
+}
 
 @Composable
 fun EmbeddedTermuxPty(
     workspacePath: String,
+    prefixPath: String,
     envMap: Map<String, String>,
     onToast: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var ctrlArmed by remember { mutableStateOf(false) }
     var altArmed by remember { mutableStateOf(false) }
+    var sessionSeed by remember { mutableIntStateOf(0) }
     var terminalViewRef by remember { mutableStateOf<TerminalView?>(null) }
 
-    val sessionClient = remember(context) {
+    val shrcFile = remember(workspacePath, prefixPath, sessionSeed) {
+        ensurePrefixLayout(workspacePath, prefixPath)
+    }
+
+    val envJsonString = remember(envMap) {
+        JSONObject().apply {
+            envMap.forEach { (k, v) -> put(k, v) }
+        }.toString()
+    }
+
+    val sessionClient = remember(context, workspacePath, prefixPath, envJsonString) {
         object : TerminalSessionClient {
             override fun onTextChanged(changedSession: TerminalSession) {
                 terminalViewRef?.onScreenUpdated()
             }
 
-            override fun onTitleChanged(changedSession: TerminalSession) {}
+            override fun onTitleChanged(changedSession: TerminalSession) {
+                if (changedSession.title == "__GEMAI_BRIDGE__") {
+                    val tmpDir = File(prefixPath, "tmp")
+                    val reqFile = File(tmpDir, "bridge.req")
+                    if (!reqFile.exists()) return
+                    val lines = runCatching { reqFile.readLines(Charsets.UTF_8) }.getOrNull() ?: return
+                    reqFile.delete()
+                    val reqPwd = lines.getOrNull(0).orEmpty().ifBlank { workspacePath }
+                    val reqCmd = lines.getOrNull(1).orEmpty().trim()
+                    if (reqCmd.isEmpty()) return
+
+                    scope.launch(Dispatchers.IO) {
+                        val cwdRel = relPathFromPwd(workspacePath, reqPwd)
+                        val res = NativeCore.runCommand(
+                            workspaceDir = workspacePath,
+                            prefixDir = prefixPath,
+                            cwdRel = cwdRel,
+                            commandLine = reqCmd,
+                            envJson = envJsonString
+                        )
+                        File(tmpDir, "bridge.out").writeText(
+                            if (res.output.endsWith("\n") || res.output.isEmpty()) res.output else res.output + "\n",
+                            Charsets.UTF_8
+                        )
+                        File(tmpDir, "bridge.rc").writeText(if (res.ok) "0" else "1", Charsets.UTF_8)
+                        File(tmpDir, "bridge.done").writeText("1", Charsets.UTF_8)
+                    }
+                }
+            }
 
             override fun onSessionFinished(finishedSession: TerminalSession) {
                 onToast("Sessao PTY finalizada.")
@@ -115,23 +246,29 @@ fun EmbeddedTermuxPty(
         }
     }
 
-    val session = remember(workspacePath) {
+    val session = remember(workspacePath, prefixPath, sessionSeed) {
         val baseEnv = mutableListOf(
             "HOME=$workspacePath",
             "PWD=$workspacePath",
-            "PATH=/system/bin:/system/xbin",
+            "PREFIX=$prefixPath",
+            "TMPDIR=$prefixPath/tmp",
+            "ENV=${shrcFile.absolutePath}",
+            "PS1=~ $ ",
+            "PATH=$prefixPath/bin:/system/bin:/system/xbin",
             "TERM=xterm-256color",
             "LANG=C.UTF-8"
         )
         envMap.forEach { (k, v) ->
-            if (k.matches(Regex("^[A-Za-z_][A-Za-z0-9_]*$"))) {
+            if (k.matches(Regex("^[A-Za-z_][A-Za-z0-9_]*$")) &&
+                k !in setOf("HOME", "PWD", "PREFIX", "TMPDIR", "ENV", "PS1", "PATH")
+            ) {
                 baseEnv += "$k=$v"
             }
         }
         TerminalSession(
             "/system/bin/sh",
             workspacePath,
-            arrayOf(),
+            arrayOf("-i"),
             baseEnv.toTypedArray(),
             2000,
             sessionClient
@@ -166,10 +303,7 @@ fun EmbeddedTermuxPty(
             override fun isTerminalViewSelected(): Boolean = true
             override fun copyModeChanged(copyMode: Boolean) {}
 
-            override fun onKeyDown(keyCode: Int, e: KeyEvent?, session: TerminalSession?): Boolean {
-                return false
-            }
-
+            override fun onKeyDown(keyCode: Int, e: KeyEvent?, session: TerminalSession?): Boolean = false
             override fun onKeyUp(keyCode: Int, e: KeyEvent?): Boolean = false
             override fun onLongPress(event: MotionEvent?): Boolean = false
 
@@ -187,7 +321,6 @@ fun EmbeddedTermuxPty(
 
             override fun readShiftKey(): Boolean = false
             override fun readFnKey(): Boolean = false
-
             override fun onCodePoint(
                 codePoint: Int,
                 ctrlDown: Boolean,
@@ -195,7 +328,6 @@ fun EmbeddedTermuxPty(
             ): Boolean = false
 
             override fun onEmulatorSet() {
-                
                 terminalViewRef?.setTerminalCursorBlinkerState(true, true)
             }
 
@@ -236,14 +368,59 @@ fun EmbeddedTermuxPty(
     }
 
     Column(modifier = Modifier.fillMaxSize().background(CanvasBg)) {
+        // Barra compacta de status + atalhos $PREFIX / pkg
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(SurfaceBg)
+                .border(1.dp, HairlineBorder)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                "~ $  Termux PTY · \$PREFIX",
+                color = AccentEmerald,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.weight(1f))
+            TextButton(
+                onClick = { session.write("pkg update\n") },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+            ) {
+                Icon(Icons.Default.SystemUpdateAlt, null, tint = AccentCyan, modifier = Modifier.size(14.dp))
+                Text(" pkg update", color = AccentCyan, fontSize = 11.sp)
+            }
+            TextButton(
+                onClick = { session.write("clear\n") },
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+            ) {
+                Icon(Icons.Default.CleaningServices, null, tint = TextSecondary, modifier = Modifier.size(14.dp))
+            }
+            TextButton(
+                onClick = { sessionSeed += 1 },
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+            ) {
+                Icon(Icons.Default.Refresh, null, tint = TextSecondary, modifier = Modifier.size(14.dp))
+            }
+        }
+
         AndroidView(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .background(CanvasBg),
+            update = { tv ->
+                if (tv.currentSession !== session) {
+                    tv.attachSession(session)
+                    tv.updateSize()
+                }
+            },
             factory = { ctx ->
                 TerminalView(ctx, null).apply {
-                    setBackgroundColor(AndroidColor.parseColor("#0A0C10"))
+                    setBackgroundColor(AndroidColor.parseColor("#07090D"))
                     setTextSize(28)
                     setTypeface(Typeface.MONOSPACE)
                     setTerminalViewClient(viewClient)
@@ -304,7 +481,7 @@ fun EmbeddedTermuxPty(
             ExtraKey("&&") { session.write("&& ") }
             ExtraKey(">") { session.write("> ") }
             ExtraKey("^C") { session.write("\u0003") }
-            ExtraKey("CLS") { session.write("clear\n") }
+            ExtraKey("pkg") { session.write("pkg ") }
         }
     }
 }
