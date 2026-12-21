@@ -3,11 +3,16 @@ name: Build Ferrox.apk (v0.1.0-beta Release)
 on:
   push:
     branches: ["main", "master"]
+    tags: ["v*"]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -26,8 +31,10 @@ jobs:
             echo "sdkmanager nao encontrado em $SDK_ROOT"
             exit 1
           fi
-          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "ndk;27.2.12479018" "build-tools;36.0.0" "platforms;android-28" "platforms;android-37"
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
+          set -o pipefail
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "ndk;27.2.12479018" "build-tools;36.0.0" "platforms;android-28" "platforms;android-36"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
@@ -53,6 +60,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "9.3.1"
+
       - name: Decode Release Keystore (if configured)
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -84,9 +92,21 @@ jobs:
           ls -lh Ferrox.apk
           keytool -printcert -jarfile Ferrox.apk | grep -E 'SHA1|SHA256' || true
 
-      - name: Upload Ferrox.apk
+      - name: Upload Ferrox.apk artifact
         uses: actions/upload-artifact@v4
         with:
           name: Ferrox-apk
           path: Ferrox.apk
           retention-days: 30
+
+      - name: Publish Ferrox.apk to GitHub Release
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v0.1.0-beta' }}
+          name: Ferrox ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v0.1.0-beta' }}
+          target_commitish: ${{ github.sha }}
+          files: Ferrox.apk
+          generate_release_notes: true
+          overwrite_files: true

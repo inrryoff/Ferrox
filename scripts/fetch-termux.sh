@@ -43,7 +43,7 @@ plugins {
 
 android {
     namespace = "com.termux.terminal"
-    compileSdk = 37
+    compileSdk = 36
     ndkVersion = "27.2.12479018"
 
     defaultConfig {
@@ -82,7 +82,7 @@ plugins {
 
 android {
     namespace = "com.termux.view"
-    compileSdk = 37
+    compileSdk = 36
 
     defaultConfig {
         minSdk = 24
