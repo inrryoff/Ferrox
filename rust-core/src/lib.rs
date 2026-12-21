@@ -21,7 +21,7 @@ use tar::{Archive, Builder, EntryType};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-const MAX_ARCHIVE_BYTES: u64 = 48 * 1024 * 1024;
+const MAX_ARCHIVE_BYTES: u64 = 96 * 1024 * 1024;
 const MAX_READ_BYTES: usize = 256 * 1024;
 const MAX_TOOL_ROUNDS: usize = 16;
 
@@ -366,54 +366,72 @@ fn load_cached_packages(prefix: &Path) -> Result<Vec<AptPkgMeta>, String> {
     Ok(parse_apt_packages_index(&txt))
 }
 
+fn pkg_progress_clear(prefix: &Path) {
+    let p = prefix.join("tmp/bridge.progress");
+    if let Some(par) = p.parent() {
+        let _ = fs::create_dir_all(par);
+    }
+    let _ = fs::write(p, "");
+}
+
+fn pkg_progress_log(prefix: &Path, msg: &str) {
+    let p = prefix.join("tmp/bridge.progress");
+    if let Some(par) = p.parent() {
+        let _ = fs::create_dir_all(par);
+    }
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(p) {
+        let _ = writeln!(f, "{msg}");
+        let _ = f.flush();
+    }
+}
+
+fn pkg_lock() -> &'static std::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+}
+
+fn termux_mirrors() -> [&'static str; 2] {
+    [
+        "https://packages-cf.termux.dev/apt/termux-main",
+        "https://packages.termux.dev/apt/termux-main",
+    ]
+}
+
 fn termux_pkg_update(prefix: &Path) -> Result<String, String> {
     let arch = termux_arch();
     let lists_dir = prefix.join("var/lib/apt/lists");
     fs::create_dir_all(&lists_dir).map_err(|e| e.to_string())?;
-
     let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(20))
-        .timeout_read(Duration::from_secs(60))
+        .timeout_connect(Duration::from_secs(15))
+        .timeout_read(Duration::from_secs(30))
         .build();
-
-    let gz_url = format!(
-        "https://packages.termux.dev/apt/termux-main/dists/stable/main/binary-{arch}/Packages.gz"
-    );
-    let plain_url = format!(
-        "https://packages.termux.dev/apt/termux-main/dists/stable/main/binary-{arch}/Packages"
-    );
-
-    let text = match agent.get(&gz_url).call() {
-        Ok(resp) => {
-            let mut gz_bytes = Vec::new();
-            resp.into_reader()
-                .take(MAX_ARCHIVE_BYTES)
-                .read_to_end(&mut gz_bytes)
-                .map_err(|e| format!("Falha ao baixar Packages.gz: {e}"))?;
-            let mut dec = GzDecoder::new(&gz_bytes[..]);
-            let mut out = String::new();
-            dec.read_to_string(&mut out)
-                .map_err(|e| format!("Falha ao descompactar Packages.gz: {e}"))?;
-            out
+    let mut last_err = String::new();
+    let mut text = String::new();
+    for base in termux_mirrors() {
+        let gz_url = format!("{base}/dists/stable/main/binary-{arch}/Packages.gz");
+        let host = base.trim_start_matches("https://").split('/').next().unwrap_or(base);
+        pkg_progress_log(prefix, &format!("Atualizando indice via {host}..."));
+        match agent.get(&gz_url).call() {
+            Ok(resp) => {
+                let mut gz_bytes = Vec::new();
+                if resp.into_reader().take(MAX_ARCHIVE_BYTES).read_to_end(&mut gz_bytes).is_ok() {
+                    let mut dec = GzDecoder::new(&gz_bytes[..]);
+                    let mut out = String::new();
+                    if dec.read_to_string(&mut out).is_ok() && !out.is_empty() {
+                        text = out;
+                        break;
+                    }
+                }
+            }
+            Err(e) => last_err = e.to_string(),
         }
-        Err(_) => {
-            let resp = agent.get(&plain_url).call().map_err(|e| {
-                format!("Sem conexao com packages.termux.dev ({e}). Verifique a internet.")
-            })?;
-            let mut out = String::new();
-            resp.into_reader()
-                .take(MAX_ARCHIVE_BYTES)
-                .read_to_string(&mut out)
-                .map_err(|e| format!("Falha ao ler indice Packages: {e}"))?;
-            out
-        }
-    };
-
+    }
+    if text.is_empty() {
+        return Err(format!("Sem conexao com repositorio Termux ({last_err})."));
+    }
     let count = parse_apt_packages_index(&text).len();
     fs::write(lists_dir.join("Packages"), &text).map_err(|e| e.to_string())?;
-    Ok(format!(
-        "Repositorio Termux ({arch}) atualizado: {count} pacotes indexados em $PREFIX/var/lib/apt/lists."
-    ))
+    Ok(format!("Repositorio Termux ({arch}) atualizado: {count} pacotes indexados."))
 }
 
 fn unpack_deb_into_prefix(deb_bytes: &[u8], prefix: &Path) -> Result<(Vec<String>, usize), String> {
@@ -447,23 +465,32 @@ fn unpack_deb_into_prefix(deb_bytes: &[u8], prefix: &Path) -> Result<(Vec<String
     }
 
     let payload = data_slice.ok_or_else(|| "Conteudo data.tar.* nao encontrado no .deb.".to_string())?;
-    let mut tar_bytes = Vec::new();
-    if data_name.ends_with(".xz") {
+    let tmp_tar_path = prefix.join("tmp/ferrox_deb_extract.tar");
+    if let Some(par) = tmp_tar_path.parent() { let _ = fs::create_dir_all(par); }
+    let reader: Box<dyn Read + '_> = if data_name.ends_with(".xz") {
         let mut cursor = Cursor::new(payload);
-        lzma_rs::xz_decompress(&mut cursor, &mut tar_bytes)
-            .map_err(|e| format!("Falha ao descompactar data.tar.xz: {e}"))?;
+        {
+            let mut out_f = File::create(&tmp_tar_path)
+                .map_err(|e| format!("Falha criando buffer temporario .tar: {e}"))?;
+            let mut bw = std::io::BufWriter::new(&mut out_f);
+            let dec_res = lzma_rs::xz_decompress(&mut cursor, &mut bw);
+            let _ = bw.flush();
+            if let Err(e) = dec_res {
+                let _ = fs::remove_file(&tmp_tar_path);
+                return Err(format!("Falha ao descompactar data.tar.xz: {e}"));
+            }
+        }
+        let in_f = File::open(&tmp_tar_path)
+            .map_err(|e| format!("Falha abrindo buffer .tar: {e}"))?;
+        Box::new(std::io::BufReader::new(in_f))
     } else if data_name.ends_with(".gz") {
-        let dec = GzDecoder::new(payload);
-        dec.take(MAX_ARCHIVE_BYTES)
-            .read_to_end(&mut tar_bytes)
-            .map_err(|e| format!("Falha ao descompactar data.tar.gz: {e}"))?;
+        Box::new(GzDecoder::new(payload))
     } else if data_name == "data.tar" {
-        tar_bytes.extend_from_slice(payload);
+        Box::new(Cursor::new(payload))
     } else {
-        return Err(format!("Formato de compressao nao suportado no .deb: {data_name}"));
-    }
-
-    let mut archive = Archive::new(Cursor::new(tar_bytes));
+        return Err(format!("Formato nao suportado no .deb: {data_name}"));
+    };
+    let mut archive = Archive::new(reader);
     let mut installed_files = Vec::new();
     let mut elf_bins = 0usize;
     let mut total_unpacked = 0u64;
@@ -521,6 +548,7 @@ fn unpack_deb_into_prefix(deb_bytes: &[u8], prefix: &Path) -> Result<(Vec<String
         }
     }
 
+    let _ = fs::remove_file(&tmp_tar_path);
     Ok((installed_files, elf_bins))
 }
 
@@ -660,28 +688,38 @@ fn run_pkg_command(prefix: &Path, args: &[String]) -> (bool, String) {
             }
         }
         "install" => {
+            let no_deps = args.iter().any(|a| a == "--no-deps");
             let targets: Vec<String> = args.iter().skip(1).filter(|a| !a.starts_with('-')).cloned().collect();
             if targets.is_empty() { return (false, "Uso: pkg install <pacote>".to_string()); }
+            let Ok(_guard) = pkg_lock().try_lock() else {
+                return (false, "Outra operacao pkg esta em andamento. Aguarde concluir e tente de novo.".to_string());
+            };
+            pkg_progress_clear(prefix);
+            if !prefix.join("var/lib/apt/lists/Packages").exists() {
+                if let Err(e) = termux_pkg_update(prefix) {
+                    return (false, e);
+                }
+            }
             let list = match load_cached_packages(prefix) { Ok(l) => l, Err(e) => return (false, e) };
             let mut status_map = read_dpkg_status(prefix);
             let mut install_queue: Vec<String> = Vec::new();
             let mut visited: BTreeSet<String> = BTreeSet::new();
             fn enqueue_with_deps(
                 name: &str, list: &[AptPkgMeta], status_map: &BTreeMap<String, Value>,
-                visited: &mut BTreeSet<String>, queue: &mut Vec<String>, is_root: bool,
+                visited: &mut BTreeSet<String>, queue: &mut Vec<String>, is_root: bool, no_deps: bool,
             ) -> Result<(), String> {
-                if !visited.insert(name.to_string()) || queue.len() >= 28 { return Ok(()); }
+                if !visited.insert(name.to_string()) || queue.len() >= 18 { return Ok(()); }
                 let Some(meta) = list.iter().find(|p| p.name == name) else {
                     if is_root { return Err(format!("Pacote '{name}' nao encontrado. Rode `pkg search {name}`.")); }
                     return Ok(());
                 };
                 if !is_root && status_map.contains_key(name) { return Ok(()); }
-                if !meta.depends.is_empty() {
+                if !no_deps && !meta.depends.is_empty() {
                     for clause in meta.depends.split(',') {
                         let first_alt = clause.split('|').next().unwrap_or("").trim();
                         let dep_name = first_alt.split(|c: char| c == '(' || c == ':' || c.is_whitespace()).next().unwrap_or("").trim();
-                        if !dep_name.is_empty() && dep_name != "dpkg" && dep_name != "dash" {
-                            let _ = enqueue_with_deps(dep_name, list, status_map, visited, queue, false);
+                        if !dep_name.is_empty() && !matches!(dep_name, "dpkg" | "dash" | "termux-licenses" | "command-not-found" | "resolv-conf") {
+                            let _ = enqueue_with_deps(dep_name, list, status_map, visited, queue, false, false);
                         }
                     }
                 }
@@ -689,32 +727,62 @@ fn run_pkg_command(prefix: &Path, args: &[String]) -> (bool, String) {
                 Ok(())
             }
             for t in &targets {
-                if let Err(e) = enqueue_with_deps(t, &list, &status_map, &mut visited, &mut install_queue, true) {
+                if let Err(e) = enqueue_with_deps(t, &list, &status_map, &mut visited, &mut install_queue, true, no_deps) {
                     return (false, e);
                 }
             }
-            let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(20)).timeout_read(Duration::from_secs(90)).build();
+            let total = install_queue.len();
+            pkg_progress_log(prefix, &format!("Fila ({total} pacote(s)): {}", install_queue.join(", ")));
+            let agent = ureq::AgentBuilder::new()
+                .timeout_connect(Duration::from_secs(15))
+                .timeout_read(Duration::from_secs(35))
+                .build();
             let mut reports = Vec::new();
-            for pkg_name in install_queue {
-                let Some(meta) = list.iter().find(|p| p.name == pkg_name) else { continue };
-                let url = format!("https://packages.termux.dev/apt/termux-main/{}", meta.filename);
-                let resp = match agent.get(&url).call() { Ok(r) => r, Err(e) => return (false, format!("Falha ao baixar {pkg_name}: {e}")) };
+            for (idx, pkg_name) in install_queue.iter().enumerate() {
+                let Some(meta) = list.iter().find(|p| p.name == *pkg_name) else { continue };
+                let step = format!("[{}/{total}]", idx + 1);
+                let kb = (meta.size_bytes / 1024).max(1);
+                pkg_progress_log(prefix, &format!("{step} Baixando {pkg_name} ({kb} KB)..."));
                 let mut deb_bytes = Vec::new();
-                if let Err(e) = resp.into_reader().take(MAX_ARCHIVE_BYTES).read_to_end(&mut deb_bytes) {
-                    return (false, format!("Erro lendo .deb de {pkg_name}: {e}"));
+                let mut last_err = String::new();
+                for base in termux_mirrors() {
+                    let url = format!("{base}/{}", meta.filename);
+                    match agent.get(&url).call() {
+                        Ok(resp) => {
+                            let mut tmp = Vec::new();
+                            match resp.into_reader().take(MAX_ARCHIVE_BYTES).read_to_end(&mut tmp) {
+                                Ok(_) if !tmp.is_empty() => {
+                                    if (tmp.len() as u64) >= MAX_ARCHIVE_BYTES {
+                                        return (false, format!("{pkg_name} excede o limite de {} MB.", MAX_ARCHIVE_BYTES / (1024 * 1024)));
+                                    }
+                                    deb_bytes = tmp;
+                                    break;
+                                }
+                                Ok(_) => last_err = "Resposta vazia.".to_string(),
+                                Err(e) => last_err = e.to_string(),
+                            }
+                        }
+                        Err(e) => last_err = e.to_string(),
+                    }
+                }
+                if deb_bytes.is_empty() {
+                    return (false, format!("Falha ao baixar {pkg_name}: {last_err}"));
                 }
                 let digest = hex::encode(Sha256::digest(&deb_bytes));
                 if !meta.sha256.is_empty() && digest != meta.sha256 {
-                    return (false, format!("SHA256 invalido para {pkg_name}! Download abortado por seguranca."));
+                    return (false, format!("SHA256 invalido para {pkg_name}."));
                 }
+                pkg_progress_log(prefix, &format!("{step} Extraindo {pkg_name}..."));
                 match unpack_deb_into_prefix(&deb_bytes, prefix) {
                     Ok((files, elf_bins)) => {
                         let count = files.len();
                         status_map.insert(meta.name.clone(), json!({ "version": meta.version, "files": files, "elfBins": elf_bins }));
                         let _ = write_dpkg_status(prefix, &status_map);
-                        reports.push(format!("Instalado: {} ({}) · {count} arquivo(s) em $PREFIX (SHA256 OK)", meta.name, meta.version));
+                        let line = format!("Instalado: {} ({}) · {count} arq", meta.name, meta.version);
+                        pkg_progress_log(prefix, &format!("{step} {line}"));
+                        reports.push(line);
                     }
-                    Err(e) => return (false, e),
+                    Err(e) => return (false, format!("Erro extraindo {pkg_name}: {e}")),
                 }
             }
             (true, reports.join("\n"))
@@ -1743,6 +1811,9 @@ fn run_git_command(
 // Ferrox Termux $PREFIX Bootstrap & Built-in Network/POSIX Helpers
 // =========================================================================
 fn run_bootstrap_command(prefix: &Path, args: &[String]) -> (bool, String) {
+    let Ok(_guard) = pkg_lock().try_lock() else {
+        return (false, "Outra operacao pkg em andamento.".to_string());
+    };
     let force = args.iter().any(|a| a == "--force" || a == "-f");
     let dirs = [
         "bin",

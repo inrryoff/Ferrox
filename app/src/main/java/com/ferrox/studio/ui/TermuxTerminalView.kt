@@ -128,7 +128,8 @@ private fun ensurePrefixLayout(workspacePath: String, prefixPath: String): File 
           _out="${'$'}_tmpdir/bridge.out"
           _rc="${'$'}_tmpdir/bridge.rc"
           _done="${'$'}_tmpdir/bridge.done"
-          rm -f "${'$'}_req_tmp" "${'$'}_out" "${'$'}_rc" "${'$'}_done"
+          _prog="${'$'}_tmpdir/bridge.progress"
+          rm -f "${'$'}_req_tmp" "${'$'}_out" "${'$'}_rc" "${'$'}_done" "${'$'}_prog"
           _joined="${'$'}_cmd"
           for _arg in "${'$'}@"; do
             case "${'$'}_arg" in
@@ -141,20 +142,35 @@ private fun ensurePrefixLayout(workspacePath: String, prefixPath: String): File 
           _ferrox_seq=${'$'}(( _ferrox_seq + 1 ))
           printf '\033]2;__FERROX_BRIDGE_%s__\007' "${'$'}_ferrox_seq"
           _n=0
-          while [ ! -f "${'$'}_done" ] && [ "${'$'}_n" -lt 450 ]; do
+          _idle=0
+          _plines=0
+          while [ ! -f "${'$'}_done" ] && [ "${'$'}_n" -lt 3000 ] && [ "${'$'}_idle" -lt 600 ]; do
+            if [ -f "${'$'}_prog" ]; then
+              _cur=$(wc -l < "${'$'}_prog" 2>/dev/null || echo 0)
+              _cur=${'$'}{_cur:-0}
+              if [ "${'$'}_cur" -gt "${'$'}_plines" ]; then
+                sed -n "${'$'}((_plines + 1)),${'$'}{_cur}p" "${'$'}_prog" 2>/dev/null
+                _plines="${'$'}_cur"
+                _idle=0
+              else
+                _idle=${'$'}((_idle + 1))
+              fi
+            else
+              _idle=${'$'}((_idle + 1))
+            fi
             sleep 0.1 2>/dev/null || sleep 1
             _n=${'$'}((_n + 1))
           done
           if [ ! -f "${'$'}_done" ]; then
-            echo "[Ferrox bridge] Tempo esgotado aguardando '${'$'}_cmd'. Tente novamente."
-            rm -f "${'$'}_req" "${'$'}_req_tmp"
+            echo "[Ferrox] Tempo esgotado aguardando '${'$'}_cmd'."
+            rm -f "${'$'}_req" "${'$'}_req_tmp" "${'$'}_prog"
             printf '\033]2;Ferrox PTY\007'
             return 124
           fi
           if [ -f "${'$'}_out" ]; then cat "${'$'}_out"; fi
           _code=0
           if [ -f "${'$'}_rc" ]; then _code=$(cat "${'$'}_rc" 2>/dev/null); fi
-          rm -f "${'$'}_done" "${'$'}_out" "${'$'}_rc"
+          rm -f "${'$'}_done" "${'$'}_out" "${'$'}_rc" "${'$'}_prog"
           printf '\033]2;Ferrox PTY\007'
           return "${'$'}{_code:-0}"
         }

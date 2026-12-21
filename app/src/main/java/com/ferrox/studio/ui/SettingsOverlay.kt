@@ -1,7 +1,5 @@
 package com.ferrox.studio.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -32,7 +30,6 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Gavel
@@ -80,7 +77,6 @@ import com.ferrox.studio.AiCatalog
 import com.ferrox.studio.AiKeyDetector
 import com.ferrox.studio.AiProvider
 import com.ferrox.studio.CascadeCandidate
-import com.ferrox.studio.GitHubDeviceCode
 import com.ferrox.studio.GoogleAccountSummary
 import com.ferrox.studio.McpServerConfig
 import com.ferrox.studio.SecurityVault
@@ -111,11 +107,8 @@ fun SettingsOverlay(
     mcpStatus: String,
     mcpBusy: Boolean,
     account: GoogleAccountSummary?,
-    oauthStatus: String,
     driveStatus: String,
     driveBusy: Boolean,
-    deviceCode: GitHubDeviceCode?,
-    deviceFlowBusy: Boolean,
     prefixPath: String,
     pkgStatus: String,
     pkgBusy: Boolean,
@@ -135,8 +128,24 @@ fun SettingsOverlay(
     onDriveListZips: () -> Unit,
     onDriveExportDocs: () -> Unit,
     onDriveExportColab: () -> Unit,
-    onStartGitHubDeviceFlow: () -> Unit,
-    onCancelGitHubDeviceFlow: () -> Unit,
+    onDriveBackup: (String) -> Unit,
+    onDriveRestore: (String) -> Unit,
+    onDriveExportZip: () -> Unit,
+    onDriveListZips: () -> Unit,
+    onDriveExportDocs: () -> Unit,
+    onDriveExportColab: () -> Unit,
+    onDriveBackup: (String) -> Unit,
+    onDriveRestore: (String) -> Unit,
+    onDriveExportZip: () -> Unit,
+    onDriveListZips: () -> Unit,
+    onDriveExportDocs: () -> Unit,
+    onDriveExportColab: () -> Unit,
+    onDriveBackup: (String) -> Unit,
+    onDriveRestore: (String) -> Unit,
+    onDriveExportZip: () -> Unit,
+    onDriveListZips: () -> Unit,
+    onDriveExportDocs: () -> Unit,
+    onDriveExportColab: () -> Unit,
     onPkgUpdate: () -> Unit,
     onOpenTerms: () -> Unit,
     onOpenLicensesTab: () -> Unit,
@@ -159,11 +168,13 @@ fun SettingsOverlay(
     var secretKeyDraft by remember { mutableStateOf("") }
     var secretValDraft by remember { mutableStateOf("") }
     var driveBackupPassword by remember { mutableStateOf("") }
+    var driveBackupPassword by remember { mutableStateOf("") }
+    var driveBackupPassword by remember { mutableStateOf("") }
+    var driveBackupPassword by remember { mutableStateOf("") }
 
     val configuredOnlineProviders = AiProvider.onlineProviders.filter { vaultKeys.contains(it.vaultKeyName) }
     val localConnected = vaultKeys.contains("CUSTOM_AI_BASE_URL") || vaultKeys.contains("CUSTOM_AI_API_KEY")
     val externalSecrets = vaultKeys.filterNot { it in SecurityVault.INTERNAL_SECRET_KEYS }
-    val githubConnected = vaultKeys.contains("OAUTH_GITHUB_ACCESS_TOKEN") || vaultKeys.contains("GITHUB_TOKEN")
 
     Dialog(
         onDismissRequest = onClose,
@@ -477,7 +488,6 @@ fun SettingsOverlay(
                         ) {
                             listOf(
                                 "GOOGLE_WEB_CLIENT_ID" to "Google ID",
-                                "GITHUB_OAUTH_CLIENT_ID" to "GH ID",
                                 "GITHUB_TOKEN" to "GH Token"
                             ).forEach { (preset, label) ->
                                 OutlinedButton(
@@ -634,6 +644,228 @@ fun SettingsOverlay(
                                 if (driveStatus.isNotBlank()) {
                                     Text(driveStatus, color = AccentCyan, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp)
                                 }
+                                HorizontalDivider(color = HairlineBorder)
+                                OutlinedTextField(
+                                    value = driveBackupPassword,
+                                    onValueChange = { driveBackupPassword = it },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    label = { Text("Senha para chaves no backup (opcional)", fontSize = 10.5.sp) },
+                                    placeholder = { Text("Deixe vazio para nao enviar chaves", fontSize = 10.5.sp) }
+                                )
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Button(
+                                        onClick = { onDriveBackup(driveBackupPassword) },
+                                        enabled = !driveBusy,
+                                        colors = ButtonDefaults.buttonColors(containerColor = AccentCyan),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.CloudUpload, null, tint = Color(0xFF082F49), modifier = Modifier.size(14.dp))
+                                        Text(" Backup", color = Color(0xFF082F49), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onDriveRestore(driveBackupPassword) },
+                                        enabled = !driveBusy,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.CloudDownload, null, modifier = Modifier.size(14.dp))
+                                        Text(" Restaurar", fontSize = 11.5.sp)
+                                    }
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    OutlinedButton(
+                                        onClick = onDriveExportZip,
+                                        enabled = !driveBusy,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.FolderZip, null, modifier = Modifier.size(14.dp))
+                                        Text(" Salvar .zip", fontSize = 11.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = onDriveListZips,
+                                        enabled = !driveBusy,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.CloudDownload, null, modifier = Modifier.size(14.dp))
+                                        Text(" Abrir .zip", fontSize = 11.sp)
+                                    }
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    OutlinedButton(
+                                        onClick = onDriveExportDocs,
+                                        enabled = !driveBusy,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.Description, null, modifier = Modifier.size(14.dp))
+                                        Text(" Docs", fontSize = 11.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = onDriveExportColab,
+                                        enabled = !driveBusy,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.Science, null, modifier = Modifier.size(14.dp))
+                                        Text(" Colab", fontSize = 11.sp)
+                                    }
+                                }
+                                if (driveStatus.isNotBlank()) {
+                                    Text(driveStatus, color = AccentCyan, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp)
+                                }
+                                HorizontalDivider(color = HairlineBorder)
+                                OutlinedTextField(
+                                    value = driveBackupPassword,
+                                    onValueChange = { driveBackupPassword = it },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    label = { Text("Senha para chaves no backup (opcional)", fontSize = 10.5.sp) },
+                                    placeholder = { Text("Deixe vazio para nao enviar chaves", fontSize = 10.5.sp) }
+                                )
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Button(
+                                        onClick = { onDriveBackup(driveBackupPassword) },
+                                        enabled = !driveBusy,
+                                        colors = ButtonDefaults.buttonColors(containerColor = AccentCyan),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.CloudUpload, null, tint = Color(0xFF082F49), modifier = Modifier.size(14.dp))
+                                        Text(" Backup", color = Color(0xFF082F49), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onDriveRestore(driveBackupPassword) },
+                                        enabled = !driveBusy,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.CloudDownload, null, modifier = Modifier.size(14.dp))
+                                        Text(" Restaurar", fontSize = 11.5.sp)
+                                    }
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    OutlinedButton(
+                                        onClick = onDriveExportZip,
+                                        enabled = !driveBusy,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.FolderZip, null, modifier = Modifier.size(14.dp))
+                                        Text(" Salvar .zip", fontSize = 11.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = onDriveListZips,
+                                        enabled = !driveBusy,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.CloudDownload, null, modifier = Modifier.size(14.dp))
+                                        Text(" Abrir .zip", fontSize = 11.sp)
+                                    }
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    OutlinedButton(
+                                        onClick = onDriveExportDocs,
+                                        enabled = !driveBusy,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.Description, null, modifier = Modifier.size(14.dp))
+                                        Text(" Docs", fontSize = 11.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = onDriveExportColab,
+                                        enabled = !driveBusy,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.Science, null, modifier = Modifier.size(14.dp))
+                                        Text(" Colab", fontSize = 11.sp)
+                                    }
+                                }
+                                if (driveStatus.isNotBlank()) {
+                                    Text(driveStatus, color = AccentCyan, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp)
+                                }
+                                HorizontalDivider(color = HairlineBorder)
+                                OutlinedTextField(
+                                    value = driveBackupPassword,
+                                    onValueChange = { driveBackupPassword = it },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    label = { Text("Senha para chaves no backup (opcional)", fontSize = 10.5.sp) },
+                                    placeholder = { Text("Deixe vazio para nao enviar chaves", fontSize = 10.5.sp) }
+                                )
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Button(
+                                        onClick = { onDriveBackup(driveBackupPassword) },
+                                        enabled = !driveBusy,
+                                        colors = ButtonDefaults.buttonColors(containerColor = AccentCyan),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.CloudUpload, null, tint = Color(0xFF082F49), modifier = Modifier.size(14.dp))
+                                        Text(" Backup", color = Color(0xFF082F49), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onDriveRestore(driveBackupPassword) },
+                                        enabled = !driveBusy,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.CloudDownload, null, modifier = Modifier.size(14.dp))
+                                        Text(" Restaurar", fontSize = 11.5.sp)
+                                    }
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    OutlinedButton(
+                                        onClick = onDriveExportZip,
+                                        enabled = !driveBusy,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.FolderZip, null, modifier = Modifier.size(14.dp))
+                                        Text(" Salvar .zip", fontSize = 11.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = onDriveListZips,
+                                        enabled = !driveBusy,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.CloudDownload, null, modifier = Modifier.size(14.dp))
+                                        Text(" Abrir .zip", fontSize = 11.sp)
+                                    }
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    OutlinedButton(
+                                        onClick = onDriveExportDocs,
+                                        enabled = !driveBusy,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.Description, null, modifier = Modifier.size(14.dp))
+                                        Text(" Docs", fontSize = 11.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = onDriveExportColab,
+                                        enabled = !driveBusy,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.Science, null, modifier = Modifier.size(14.dp))
+                                        Text(" Colab", fontSize = 11.sp)
+                                    }
+                                }
+                                if (driveStatus.isNotBlank()) {
+                                    Text(driveStatus, color = AccentCyan, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp)
+                                }
                                 OutlinedButton(
                                     onClick = onGoogleSignOut,
                                     modifier = Modifier.fillMaxWidth()
@@ -654,83 +886,6 @@ fun SettingsOverlay(
                                     )
                                 }
                             }
-
-                            if (!githubConnected) {
-                                Button(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    enabled = !deviceFlowBusy,
-                                    onClick = onStartGitHubDeviceFlow,
-                                    colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald)
-                                ) {
-                                    Text(
-                                        if (deviceFlowBusy) "Aguardando autorizacao no GitHub..." else "Conectar GitHub (Device Flow · git push/pull)",
-                                        color = Color(0xFF1F0D04),
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            } else {
-                                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    Text("GitHub conectado", color = AccentEmerald, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                    TextButton(onClick = {
-                                        onRemoveSecret("OAUTH_GITHUB_ACCESS_TOKEN")
-                                        onRemoveSecret("GITHUB_TOKEN")
-                                    }) { Text("Desconectar", color = DangerRed, fontSize = 11.sp) }
-                                }
-                            }
-
-                            if (deviceCode != null) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(ElevatedBg)
-                                        .border(1.dp, AccentEmerald.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
-                                        .padding(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        "Digite este codigo em github.com/login/device:",
-                                        color = TextSecondary,
-                                        fontSize = 11.5.sp
-                                    )
-                                    Text(
-                                        deviceCode.userCode,
-                                        color = AccentEmerald,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 20.sp
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Button(
-                                            modifier = Modifier.weight(1f),
-                                            onClick = {
-                                                val cb = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                                cb.setPrimaryClip(ClipData.newPlainText("GitHub Code", deviceCode.userCode))
-                                                Toast.makeText(ctx, "Codigo copiado!", Toast.LENGTH_SHORT).show()
-                                                runCatching {
-                                                    ctx.startActivity(
-                                                        Intent(Intent.ACTION_VIEW, Uri.parse(deviceCode.verificationUri))
-                                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                    )
-                                                }
-                                            },
-                                            colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald)
-                                        ) {
-                                            Icon(Icons.Default.ContentCopy, null, tint = Color(0xFF1F0D04), modifier = Modifier.size(14.dp))
-                                            Text("  Copiar & Abrir GitHub", color = Color(0xFF1F0D04), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                                        }
-                                        OutlinedButton(onClick = onCancelGitHubDeviceFlow) {
-                                            Text("Cancelar", fontSize = 11.5.sp)
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (oauthStatus.isNotBlank()) {
-                                Text(oauthStatus, color = AccentCyan, fontSize = 11.sp)
-                            }
-
 
                         }
                     }

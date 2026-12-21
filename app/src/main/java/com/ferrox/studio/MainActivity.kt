@@ -457,8 +457,6 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
 
     // Vault & OAuth & $PREFIX pkg state
     var vaultKeys by remember { mutableStateOf<List<String>>(emptyList()) }
-    var deviceCode by remember { mutableStateOf<GitHubDeviceCode?>(null) }
-    var deviceFlowBusy by remember { mutableStateOf(false) }
     var driveStatus by remember { mutableStateOf("") }
     var driveBusy by remember { mutableStateOf(false) }
     var driveZipList by remember { mutableStateOf<List<DriveBackupItem>>(emptyList()) }
@@ -516,7 +514,6 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
             }
         }
     }
-    var devicePollJob by remember { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
@@ -547,7 +544,6 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
             withContext(Dispatchers.Main) { if (syncRes.ok) mcpStatus = syncRes.output }
         }
     }
-    var oauthStatus by remember { mutableStateOf("") }
     var pkgStatus by remember { mutableStateOf("") }
     var pkgBusy by remember { mutableStateOf(false) }
 
@@ -2146,11 +2142,8 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
             mcpStatus = mcpStatus,
             mcpBusy = mcpBusy,
             account = account,
-            oauthStatus = oauthStatus,
             driveStatus = driveStatus,
             driveBusy = driveBusy,
-            deviceCode = deviceCode,
-            deviceFlowBusy = deviceFlowBusy,
             prefixPath = prefixDir.absolutePath,
             pkgStatus = pkgStatus,
             pkgBusy = pkgBusy,
@@ -2404,58 +2397,6 @@ print('Hello from Ferrox!')"
                             Toast.makeText(ctx, driveStatus, Toast.LENGTH_LONG).show()
                         }
                 }
-            },
-            onStartGitHubDeviceFlow = {
-                devicePollJob?.cancel()
-                deviceFlowBusy = true
-                oauthStatus = "Solicitando codigo de dispositivo no GitHub..."
-                devicePollJob = scope.launch {
-                    val codeRes = OAuthManager.requestGitHubDeviceCode(vault)
-                    if (codeRes.isFailure) {
-                        deviceFlowBusy = false
-                        oauthStatus = codeRes.exceptionOrNull()?.message ?: "Falha ao conectar GitHub."
-                        Toast.makeText(ctx, oauthStatus, Toast.LENGTH_LONG).show()
-                        return@launch
-                    }
-                    val dc = codeRes.getOrThrow()
-                    deviceCode = dc
-                    oauthStatus = "Aguardando voce autorizar o codigo ${dc.userCode} no navegador..."
-                    var waitSec = dc.intervalSec.coerceAtLeast(5)
-                    val deadline = System.currentTimeMillis() + dc.expiresInSec * 1000L
-                    while (System.currentTimeMillis() < deadline) {
-                        delay(waitSec * 1000L)
-                        when (val outcome = OAuthManager.pollGitHubDeviceToken(vault, dc.deviceCode)) {
-                            is DevicePollOutcome.Authorized -> {
-                                vaultKeys = vault.listKeys()
-                                deviceCode = null
-                                deviceFlowBusy = false
-                                oauthStatus = outcome.message
-                                Toast.makeText(ctx, outcome.message, Toast.LENGTH_LONG).show()
-                                return@launch
-                            }
-                            is DevicePollOutcome.Pending -> {
-                                if (outcome.extraWaitSec > 0) waitSec += outcome.extraWaitSec
-                            }
-                            is DevicePollOutcome.Failed -> {
-                                deviceCode = null
-                                deviceFlowBusy = false
-                                oauthStatus = outcome.error
-                                Toast.makeText(ctx, outcome.error, Toast.LENGTH_LONG).show()
-                                return@launch
-                            }
-                        }
-                    }
-                    deviceCode = null
-                    deviceFlowBusy = false
-                    oauthStatus = "Tempo do codigo expirado. Tente novamente."
-                }
-            },
-            onCancelGitHubDeviceFlow = {
-                devicePollJob?.cancel()
-                devicePollJob = null
-                deviceCode = null
-                deviceFlowBusy = false
-                oauthStatus = "Conexao GitHub cancelada."
             },
             onPkgUpdate = {
                 if (!pkgBusy) {
