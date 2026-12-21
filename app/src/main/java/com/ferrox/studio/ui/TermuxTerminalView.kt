@@ -58,9 +58,12 @@ import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 private fun ensurePrefixLayout(workspacePath: String, prefixPath: String): File {
     val prefixDir = File(prefixPath).apply { mkdirs() }
@@ -114,14 +117,18 @@ private fun ensurePrefixLayout(workspacePath: String, prefixPath: String): File 
         else
           export PS1='~ $ '
         fi
+        _ferrox_seq=0
         _ferrox_bridge() {
           _cmd="$1"
           shift
-          _req="${'$'}PREFIX/tmp/bridge.req"
-          _out="${'$'}PREFIX/tmp/bridge.out"
-          _rc="${'$'}PREFIX/tmp/bridge.rc"
-          _done="${'$'}PREFIX/tmp/bridge.done"
-          rm -f "${'$'}_out" "${'$'}_rc" "${'$'}_done"
+          _tmpdir="${'$'}PREFIX/tmp"
+          mkdir -p "${'$'}_tmpdir" 2>/dev/null || true
+          _req_tmp="${'$'}_tmpdir/bridge.req.tmp"
+          _req="${'$'}_tmpdir/bridge.req"
+          _out="${'$'}_tmpdir/bridge.out"
+          _rc="${'$'}_tmpdir/bridge.rc"
+          _done="${'$'}_tmpdir/bridge.done"
+          rm -f "${'$'}_req_tmp" "${'$'}_out" "${'$'}_rc" "${'$'}_done"
           _joined="${'$'}_cmd"
           for _arg in "${'$'}@"; do
             case "${'$'}_arg" in
@@ -129,22 +136,31 @@ private fun ensurePrefixLayout(workspacePath: String, prefixPath: String): File 
               *) _joined="${'$'}_joined ${'$'}_arg" ;;
             esac
           done
-          printf '%s\n%s\n' "${'$'}PWD" "${'$'}_joined" > "${'$'}_req"
-          printf '\033]2;__FERROX_BRIDGE__\007'
+          printf '%s\n%s\n' "${'$'}PWD" "${'$'}_joined" > "${'$'}_req_tmp"
+          mv -f "${'$'}_req_tmp" "${'$'}_req"
+          _ferrox_seq=${'$'}(( _ferrox_seq + 1 ))
+          printf '\033]2;__FERROX_BRIDGE_%s__\007' "${'$'}_ferrox_seq"
           _n=0
-          while [ ! -f "${'$'}_done" ] && [ "${'$'}_n" -lt 600 ]; do
-            usleep 50000 2>/dev/null || sleep 0.1 2>/dev/null || sleep 1
+          while [ ! -f "${'$'}_done" ] && [ "${'$'}_n" -lt 450 ]; do
+            sleep 0.1 2>/dev/null || sleep 1
             _n=${'$'}((_n + 1))
           done
+          if [ ! -f "${'$'}_done" ]; then
+            echo "[Ferrox bridge] Tempo esgotado aguardando '${'$'}_cmd'. Tente novamente."
+            rm -f "${'$'}_req" "${'$'}_req_tmp"
+            printf '\033]2;Ferrox PTY\007'
+            return 124
+          fi
           if [ -f "${'$'}_out" ]; then cat "${'$'}_out"; fi
           _code=0
           if [ -f "${'$'}_rc" ]; then _code=$(cat "${'$'}_rc" 2>/dev/null); fi
-          rm -f "${'$'}_done"
+          rm -f "${'$'}_done" "${'$'}_out" "${'$'}_rc"
           printf '\033]2;Ferrox PTY\007'
           return "${'$'}{_code:-0}"
         }
         pkg() { _ferrox_bridge pkg "${'$'}@"; }
         apt() { _ferrox_bridge apt "${'$'}@"; }
+        apt-get() { _ferrox_bridge apt-get "${'$'}@"; }
         zip() { _ferrox_bridge zip "${'$'}@"; }
         unzip() { _ferrox_bridge unzip "${'$'}@"; }
         sha256sum() { _ferrox_bridge sha256sum "${'$'}@"; }
@@ -221,6 +237,76 @@ fun EmbeddedTermuxPty(
         }
     }
 
+    val bridgeBusy = remember(prefixPath) { AtomicBoolean(false) }
+
+    val dispatchBridgeIfReady: () -> Unit = remember(workspacePath, prefixPath, envJsonString) {
+        {
+            if (bridgeBusy.compareAndSet(false, true)) {
+                val tmpDir = File(prefixPath, "tmp").apply { mkdirs() }
+                val reqFile = File(tmpDir, "bridge.req")
+                val runFile = File(tmpDir, "bridge.run")
+                val claimed = reqFile.exists() && (reqFile.renameTo(runFile) || runCatching {
+                    reqFile.copyTo(runFile, overwrite = true)
+                    reqFile.delete()
+                    true
+                }.getOrDefault(false))
+                if (!claimed) {
+                    bridgeBusy.set(false)
+                } else {
+                    scope.launch(Dispatchers.IO) {
+                        var outText = ""
+                        var okFlag = false
+                        try {
+                            val lines = runCatching { runFile.readLines(Charsets.UTF_8) }.getOrNull().orEmpty()
+                            runCatching { runFile.delete() }
+                            val reqPwd = lines.getOrNull(0).orEmpty().ifBlank { workspacePath }
+                            val reqCmd = lines.getOrNull(1).orEmpty().trim()
+                            if (reqCmd.isNotEmpty()) {
+                                val cwdRel = relPathFromPwd(workspacePath, reqPwd)
+                                val res = NativeCore.runCommand(
+                                    workspaceDir = workspacePath,
+                                    prefixDir = prefixPath,
+                                    cwdRel = cwdRel,
+                                    commandLine = reqCmd,
+                                    envJson = envJsonString
+                                )
+                                okFlag = res.ok
+                                outText = res.output
+                            } else {
+                                okFlag = true
+                            }
+                        } catch (e: Throwable) {
+                            okFlag = false
+                            outText = "Erro interno no bridge: ${e.message ?: e.javaClass.simpleName}"
+                        } finally {
+                            runCatching {
+                                File(tmpDir, "bridge.out").writeText(
+                                    if (outText.endsWith("\n") || outText.isEmpty()) outText else outText + "\n",
+                                    Charsets.UTF_8
+                                )
+                                File(tmpDir, "bridge.rc").writeText(if (okFlag) "0" else "1", Charsets.UTF_8)
+                                File(tmpDir, "bridge.done").writeText("1", Charsets.UTF_8)
+                            }
+                            bridgeBusy.set(false)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(prefixPath, workspacePath, envJsonString) {
+        withContext(Dispatchers.IO) {
+            val reqFile = File(File(prefixPath, "tmp"), "bridge.req")
+            while (isActive) {
+                if (reqFile.exists()) {
+                    dispatchBridgeIfReady()
+                }
+                delay(40L)
+            }
+        }
+    }
+
     val sessionClient = remember(context, workspacePath, prefixPath, envJsonString) {
         object : TerminalSessionClient {
             override fun onTextChanged(changedSession: TerminalSession) {
@@ -228,32 +314,8 @@ fun EmbeddedTermuxPty(
             }
 
             override fun onTitleChanged(changedSession: TerminalSession) {
-                if (changedSession.title == "__FERROX_BRIDGE__") {
-                    val tmpDir = File(prefixPath, "tmp")
-                    val reqFile = File(tmpDir, "bridge.req")
-                    if (!reqFile.exists()) return
-                    val lines = runCatching { reqFile.readLines(Charsets.UTF_8) }.getOrNull() ?: return
-                    reqFile.delete()
-                    val reqPwd = lines.getOrNull(0).orEmpty().ifBlank { workspacePath }
-                    val reqCmd = lines.getOrNull(1).orEmpty().trim()
-                    if (reqCmd.isEmpty()) return
-
-                    scope.launch(Dispatchers.IO) {
-                        val cwdRel = relPathFromPwd(workspacePath, reqPwd)
-                        val res = NativeCore.runCommand(
-                            workspaceDir = workspacePath,
-                            prefixDir = prefixPath,
-                            cwdRel = cwdRel,
-                            commandLine = reqCmd,
-                            envJson = envJsonString
-                        )
-                        File(tmpDir, "bridge.out").writeText(
-                            if (res.output.endsWith("\n") || res.output.isEmpty()) res.output else res.output + "\n",
-                            Charsets.UTF_8
-                        )
-                        File(tmpDir, "bridge.rc").writeText(if (res.ok) "0" else "1", Charsets.UTF_8)
-                        File(tmpDir, "bridge.done").writeText("1", Charsets.UTF_8)
-                    }
+                if (changedSession.title?.startsWith("__FERROX_BRIDGE_") == true) {
+                    dispatchBridgeIfReady()
                 }
             }
 
