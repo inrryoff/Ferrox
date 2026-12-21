@@ -54,11 +54,31 @@ jobs:
         with:
           gradle-version: "9.3.1"
 
+<<<<<<< HEAD
+=======
+      - name: Decode Release Keystore (if configured)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > app/ferrox-release.jks
+            echo "Keystore fixa carregada em app/ferrox-release.jks"
+          else
+            echo "KEYSTORE_BASE64 nao definido; usando debug.keystore temporaria."
+          fi
+
+>>>>>>> dfa5258 (teste 1)
       - name: Build Ferrox Release APK (R8 + Shrink + ProfileInstaller)
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
           GITHUB_OAUTH_CLIENT_ID: ${{ secrets.GITHUB_OAUTH_CLIENT_ID }}
+<<<<<<< HEAD
+=======
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+>>>>>>> dfa5258 (teste 1)
         run: gradle --no-daemon assembleRelease
 
       - name: Prepare Ferrox.apk artifact
@@ -69,6 +89,10 @@ jobs:
             cp app/build/outputs/apk/release/app-release-unsigned.apk Ferrox.apk
           fi
           ls -lh Ferrox.apk
+<<<<<<< HEAD
+=======
+          keytool -printcert -jarfile Ferrox.apk | grep -E 'SHA1|SHA256' || true
+>>>>>>> dfa5258 (teste 1)
 
       - name: Upload Ferrox.apk
         uses: actions/upload-artifact@v4

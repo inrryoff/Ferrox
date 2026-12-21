@@ -36,12 +36,38 @@ android {
         }
     }
 
+<<<<<<< HEAD
+=======
+    signingConfigs {
+        create("release") {
+            val ksFile = file("ferrox-release.jks")
+            val ksPass = readProp("KEYSTORE_PASSWORD")
+            val kAlias = readProp("KEY_ALIAS")
+            val kPass = readProp("KEY_PASSWORD")
+            if (ksFile.exists() && ksPass.isNotEmpty() && kAlias.isNotEmpty() && kPass.isNotEmpty()) {
+                storeFile = ksFile
+                storePassword = ksPass
+                keyAlias = kAlias
+                keyPassword = kPass
+            }
+        }
+    }
+>>>>>>> dfa5258 (teste 1)
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             isDebuggable = false
+<<<<<<< HEAD
             signingConfig = signingConfigs.getByName("debug")
+=======
+            val relKs = file("ferrox-release.jks")
+            signingConfig = if (relKs.exists() && readProp("KEYSTORE_PASSWORD").isNotEmpty()) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
+>>>>>>> dfa5258 (teste 1)
             ndk {
                 debugSymbolLevel = "NONE"
             }
