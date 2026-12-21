@@ -2357,10 +2357,7 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                     val stamp = SimpleDateFormat("dd-MM HH-mm", Locale.getDefault()).format(Date())
                     val readmeFile = File(internalWorkspace, "README.md")
                     val content = when {
-                        messages.isNotEmpty() -> messages.joinToString("
-
-") { "[${it.role.uppercase()}]
-${it.text}" }
+                        messages.isNotEmpty() -> messages.joinToString("\n\n") { "[${it.role.uppercase()}]\n${it.text}" }
                         readmeFile.exists() -> readmeFile.readText(Charsets.UTF_8)
                         else -> "Projeto Ferrox"
                     }
@@ -2381,8 +2378,7 @@ ${it.text}" }
                 runWithDriveToken { token ->
                     driveStatus = "Exportando para Colab..."
                     val code = editorDiskContent.ifBlank {
-                        "# Ferrox -> Google Colab
-print('Hello from Ferrox!')"
+                        "# Ferrox -> Google Colab\nprint('Hello from Ferrox!')"
                     }
                     val title = editorPath?.substringAfterLast('/')?.substringBeforeLast('.')?.ifBlank { "ferrox_notebook" } ?: "ferrox_notebook"
                     GoogleDriveHelper.exportAsColabNotebook(token, title, code)
