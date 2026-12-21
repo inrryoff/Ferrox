@@ -123,8 +123,7 @@ fun LiveTerminalScreen(
 
     fun pushNoticeToWeb(line: String) {
         val wv = webViewRef ?: return
-        val escaped = JSONObject.quote(line + "
-")
+        val escaped = JSONObject.quote(line + "\r\n")
         wv.post {
             wv.evaluateJavascript("window.FerroxTerm && window.FerroxTerm.writeText($escaped);", null)
         }

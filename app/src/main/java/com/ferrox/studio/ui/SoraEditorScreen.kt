@@ -372,7 +372,7 @@ fun SoraEditorScreen(
                         }
                 )
             }
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = sidebarOpen,
                 enter = expandHorizontally(),
                 exit = shrinkHorizontally()
