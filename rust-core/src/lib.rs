@@ -942,7 +942,7 @@ fn execute_single(
                         Ok((src_abs, _)) => match fs::read(&src_abs) {
                             Ok(bytes) => {
                                 let tar_data: Vec<u8> = if use_gz {
-                                    let mut dec = GzDecoder::new(&bytes[..]);
+                                    let dec = GzDecoder::new(&bytes[..]);
                                     let mut buf = Vec::new();
                                     let _ = dec.take(MAX_ARCHIVE_BYTES).read_to_end(&mut buf);
                                     buf
@@ -1032,7 +1032,7 @@ fn execute_single(
             match resolve_confined(root, cwd_rel, t, true) {
                 Ok((src, _)) => match fs::read(&src) {
                     Ok(bytes) => {
-                        let mut dec = GzDecoder::new(&bytes[..]);
+                        let dec = GzDecoder::new(&bytes[..]);
                         let mut out = Vec::new();
                         if dec.take(MAX_ARCHIVE_BYTES).read_to_end(&mut out).is_err() {
                             return (false, "Arquivo .gz invalido.".to_string(), cwd_rel.to_string());
@@ -1876,17 +1876,17 @@ pub extern "system" fn Java_com_gemai_studio_NativeCore_execCommand(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_gemai_studio_NativeCore_callGemini(
-    mut env: JNIEnv,
-    _cls: JClass,
-    api_key: JString,
-    model: JString,
-    system_instruction: JString,
-    history_json: JString,
-    workspace_dir: JString,
-    prefix_dir: JString,
-    env_json: JString,
-    bridge_obj: JObject,
+pub extern "system" fn Java_com_gemai_studio_NativeCore_callGemini<'a>(
+    mut env: JNIEnv<'a>,
+    _cls: JClass<'a>,
+    api_key: JString<'a>,
+    model: JString<'a>,
+    system_instruction: JString<'a>,
+    history_json: JString<'a>,
+    workspace_dir: JString<'a>,
+    prefix_dir: JString<'a>,
+    env_json: JString<'a>,
+    bridge_obj: JObject<'a>,
 ) -> jstring {
     let key = jstr_to_string(&mut env, api_key);
     let mdl = jstr_to_string(&mut env, model);
