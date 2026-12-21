@@ -83,13 +83,34 @@ private fun ensurePrefixLayout(workspacePath: String, prefixPath: String): File 
         export ZDOTDIR="$workspacePath"
         export TMPDIR="$prefixPath/tmp"
         export LD_LIBRARY_PATH="$prefixPath/lib"
+        export TERMINFO="$prefixPath/share/terminfo"
+        export TERMINFO_DIRS="$prefixPath/share/terminfo:/system/etc/terminfo"
         export PATH="$prefixPath/bin:/system/bin:/system/xbin"
+        stty sane 2>/dev/null || true
+        stty erase '^?' 2>/dev/null || true
+        stty -ixon 2>/dev/null || true
         if [ -n "${'$'}ZSH_VERSION" ]; then
-          PROMPT='%F{cyan}%~%f %F{green}%#%f '
+          setopt PROMPT_PERCENT 2>/dev/null || true
+          if [ -f "${'$'}PREFIX/share/terminfo/x/xterm-256color" ]; then
+            PROMPT='%F{cyan}%~%f %F{green}%#%f '
+          else
+            PROMPT='%~ %# '
+          fi
           HISTFILE="${'$'}HOME/.zsh_history"
           HISTSIZE=2000
           SAVEHIST=2000
           bindkey -e 2>/dev/null || true
+          bindkey '^?' backward-delete-char 2>/dev/null || true
+          bindkey '^H' backward-delete-char 2>/dev/null || true
+          bindkey '^[[3~' delete-char 2>/dev/null || true
+          bindkey '^[[D' backward-char 2>/dev/null || true
+          bindkey '^[[C' forward-char 2>/dev/null || true
+          bindkey '^[[A' up-line-or-history 2>/dev/null || true
+          bindkey '^[[B' down-line-or-history 2>/dev/null || true
+          bindkey '^[[H' beginning-of-line 2>/dev/null || true
+          bindkey '^[[F' end-of-line 2>/dev/null || true
+          bindkey '^[OH' beginning-of-line 2>/dev/null || true
+          bindkey '^[OF' end-of-line 2>/dev/null || true
         else
           export PS1='~ $ '
         fi
@@ -186,7 +207,8 @@ fun EmbeddedTermuxPty(
     LaunchedEffect(prefixPath) {
         val marker = File(prefixPath, ".ferrox_bootstrapped")
         val zshBin = File(prefixPath, "bin/zsh")
-        if (!marker.exists() || !zshBin.exists()) {
+        val terminfoFile = File(prefixPath, "share/terminfo/x/xterm-256color")
+        if (!marker.exists() || !zshBin.exists() || !terminfoFile.exists()) {
             bootstrapBusy = true
             val res = withContext(Dispatchers.IO) {
                 NativeCore.runCommand(workspacePath, prefixPath, "", "pkg bootstrap", envJsonString)
@@ -298,6 +320,8 @@ fun EmbeddedTermuxPty(
             "TMPDIR=$prefixPath/tmp",
             "ENV=${shrcFile.absolutePath}",
             "LD_LIBRARY_PATH=$prefixPath/lib",
+            "TERMINFO=$prefixPath/share/terminfo",
+            "TERMINFO_DIRS=$prefixPath/share/terminfo:/system/etc/terminfo",
             "PS1=~ \$ ",
             "PATH=$prefixPath/bin:/system/bin:/system/xbin",
             "TERM=xterm-256color",
@@ -343,7 +367,7 @@ fun EmbeddedTermuxPty(
             }
 
             override fun shouldBackButtonBeMappedToEscape(): Boolean = false
-            override fun shouldEnforceCharBasedInput(): Boolean = true
+            override fun shouldEnforceCharBasedInput(): Boolean = false
             override fun shouldUseCtrlSpaceWorkaround(): Boolean = true
             override fun isTerminalViewSelected(): Boolean = true
             override fun copyModeChanged(copyMode: Boolean) {}
@@ -494,16 +518,16 @@ fun EmbeddedTermuxPty(
                 when (page) {
                     0 -> Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            TermKeyBox("TAB", modifier = Modifier.weight(1f)) { session.write("\t") }
-                            TermKeyBox("ESC", modifier = Modifier.weight(1f)) { session.write("\u001b") }
-                            TermKeyBox("CTRL", active = ctrlArmed, modifier = Modifier.weight(1f)) { ctrlArmed = !ctrlArmed }
-                            TermKeyBox("ALT", active = altArmed, modifier = Modifier.weight(1f)) { altArmed = !altArmed }
+                            TermKeyBox("Esc", modifier = Modifier.weight(1f)) { session.write("\u001b") }
+                            TermKeyBox("Tab", modifier = Modifier.weight(1f)) { session.write("\t") }
+                            TermKeyBox("←", modifier = Modifier.weight(1f)) { session.write("\u001b[D") }
+                            TermKeyBox("↑", modifier = Modifier.weight(1f)) { session.write("\u001b[A") }
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            TermKeyBox("←", modifier = Modifier.weight(1f)) { session.write("\u001b[D") }
-                            TermKeyBox("↓", modifier = Modifier.weight(1f)) { session.write("\u001b[B") }
-                            TermKeyBox("↑", modifier = Modifier.weight(1f)) { session.write("\u001b[A") }
+                            TermKeyBox("Ctrl", active = ctrlArmed, modifier = Modifier.weight(1f)) { ctrlArmed = !ctrlArmed }
+                            TermKeyBox("Alt", active = altArmed, modifier = Modifier.weight(1f)) { altArmed = !altArmed }
                             TermKeyBox("→", modifier = Modifier.weight(1f)) { session.write("\u001b[C") }
+                            TermKeyBox("↓", modifier = Modifier.weight(1f)) { session.write("\u001b[B") }
                         }
                     }
                     1 -> Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {

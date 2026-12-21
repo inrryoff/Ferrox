@@ -1815,6 +1815,10 @@ fn run_bootstrap_command(prefix: &Path, args: &[String]) -> (bool, String) {
     match termux_pkg_update(prefix) {
         Ok(msg) => {
             report.push(msg);
+            if !prefix.join("share/terminfo/x/xterm-256color").exists() {
+                let (n_ok, n_msg) = run_pkg_command(prefix, &["install".to_string(), "ncurses".to_string()]);
+                if n_ok { report.push(n_msg); } else { report.push(format!("Aviso ncurses: {n_msg}")); }
+            }
             if !prefix.join("bin/zsh").exists() {
                 let (z_ok, z_msg) = run_pkg_command(prefix, &["install".to_string(), "zsh".to_string()]);
                 if z_ok { report.push(z_msg); } else { report.push(format!("Aviso zsh: {z_msg}")); }

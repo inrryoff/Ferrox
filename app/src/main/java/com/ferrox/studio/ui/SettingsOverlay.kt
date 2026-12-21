@@ -522,7 +522,7 @@ fun SettingsOverlay(
                         SectionHeader(
                             icon = Icons.Default.AccountCircle,
                             title = "Contas Google (GMS) & GitHub (git push/pull)",
-                            subtitle = "Google Credential Manager (GMS) nao exige faturamento. GitHub usa Device Flow (sem client_secret no APK) para liberar git clone/pull/push."
+                            subtitle = "Google Login identifica sua conta no app (nao libera API do Gemini — para modelos Gemini use sua API Key em IA Online). GitHub libera git clone/pull/push."
                         )
                         Spacer(Modifier.height(8.dp))
                         Column(

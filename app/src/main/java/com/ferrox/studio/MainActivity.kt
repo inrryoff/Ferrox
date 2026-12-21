@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -107,6 +108,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -749,6 +751,10 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
         }
     }
 
+    val density = LocalDensity.current
+    val isImeOpen = WindowInsets.ime.getBottom(density) > 0
+    val hideBottomBarForIme = isImeOpen && (activeTab == Tab.TERM || activeTab == Tab.EDITOR)
+
     Scaffold(
         modifier = Modifier
             .fillMaxSize()
@@ -948,7 +954,7 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
             }
         },
         bottomBar = {
-            if (activeTab != Tab.TERM && activeTab != Tab.EDITOR) {
+            if (!hideBottomBarForIme) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
