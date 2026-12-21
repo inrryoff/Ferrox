@@ -88,8 +88,8 @@ fun FerroxAnimatedLogo(modifier: Modifier = Modifier) {
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        AccentEmerald.copy(alpha = 0.32f * pulse),
-                        AccentCyan.copy(alpha = 0.14f * pulse),
+                        AccentRust.copy(alpha = 0.38f * pulse),
+                        AccentAmber.copy(alpha = 0.16f * pulse),
                         Color.Transparent
                     ),
                     center = c,
@@ -103,7 +103,7 @@ fun FerroxAnimatedLogo(modifier: Modifier = Modifier) {
             rotate(orbitDeg, pivot = c) {
                 drawArc(
                     brush = Brush.sweepGradient(
-                        listOf(AccentEmerald, AccentCyan, Color(0xFFA78BFA), AccentEmerald)
+                        listOf(AccentRust, AccentRustBright, AccentYellow, AccentCopper, AccentRust)
                     ),
                     startAngle = 0f,
                     sweepAngle = 290f,
@@ -118,14 +118,14 @@ fun FerroxAnimatedLogo(modifier: Modifier = Modifier) {
             val boxSize = r * 1.28f
             drawRoundRect(
                 brush = Brush.linearGradient(
-                    listOf(Color(0xFF131B29), Color(0xFF0A0F18))
+                    listOf(Color(0xFF1F140E), Color(0xFF0E0907))
                 ),
                 topLeft = Offset(c.x - boxSize / 2f, c.y - boxSize / 2f),
                 size = Size(boxSize, boxSize),
                 cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx())
             )
             drawRoundRect(
-                color = AccentEmerald.copy(alpha = 0.5f),
+                color = AccentRustBright.copy(alpha = 0.65f),
                 topLeft = Offset(c.x - boxSize / 2f, c.y - boxSize / 2f),
                 size = Size(boxSize, boxSize),
                 cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
@@ -135,7 +135,7 @@ fun FerroxAnimatedLogo(modifier: Modifier = Modifier) {
 
         Text(
             text = ">_",
-            color = AccentEmerald,
+            color = AccentRustBright,
             fontFamily = FontFamily.Monospace,
             fontWeight = FontWeight.ExtraBold,
             fontSize = 22.sp
@@ -393,7 +393,7 @@ fun AppReadyPopupDialog(
                 onClick = onDismiss,
                 colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald)
             ) {
-                Text("Explorar Preview", color = Color(0xFF052E1E), fontWeight = FontWeight.SemiBold)
+                Text("Explorar Preview", color = Color(0xFF1F0D04), fontWeight = FontWeight.SemiBold)
             }
         }
     )

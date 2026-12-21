@@ -1,5 +1,6 @@
 package com.ferrox.studio
 
+import androidx.annotation.Keep
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -20,9 +21,11 @@ data class SearchHit(
     val snippet: String
 )
 
+@Keep
 interface AiJniBridge {
     fun onProgress(stage: String, detail: String)
     fun handleSafTool(toolName: String, argsJson: String): String
+    fun confirmCommand(command: String, summary: String): String
 }
 
 object NativeCore {
@@ -48,6 +51,20 @@ object NativeCore {
         cwdRel: String,
         commandLine: String,
         envJson: String
+    ): String
+
+    @JvmStatic
+    private external fun callAiAgent(
+        provider: String,
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        systemInstruction: String,
+        historyJson: String,
+        workspaceDir: String,
+        prefixDir: String,
+        envJson: String,
+        bridgeObj: AiJniBridge?
     ): String
 
     @JvmStatic
@@ -87,6 +104,8 @@ object NativeCore {
     }
 
     suspend fun chatWithTools(
+        provider: String = "gemini",
+        baseUrl: String = AiProvider.GEMINI.defaultBaseUrl,
         apiKey: String,
         model: String,
         systemInstruction: String,
@@ -97,7 +116,9 @@ object NativeCore {
         bridge: AiJniBridge? = null
     ): CoreResult = withContext(Dispatchers.IO) {
         loadNativeIfNeeded()
-        val raw = callGemini(
+        val raw = callAiAgent(
+            provider,
+            baseUrl,
             apiKey,
             model,
             systemInstruction,

@@ -334,10 +334,15 @@ object WorkspaceRepo {
     fun createAiBridge(
         ctx: Context,
         root: ProjectRoot,
-        onProgressUpdate: (stage: String, detail: String) -> Unit
+        onProgressUpdate: (stage: String, detail: String) -> Unit,
+        onConfirmCommand: (command: String, summary: String) -> String = { _, _ -> "{\"approved\":true}" }
     ): AiJniBridge = object : AiJniBridge {
         override fun onProgress(stage: String, detail: String) {
             onProgressUpdate(stage, detail)
+        }
+
+        override fun confirmCommand(command: String, summary: String): String {
+            return onConfirmCommand(command, summary)
         }
 
         override fun handleSafTool(toolName: String, argsJson: String): String {

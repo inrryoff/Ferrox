@@ -90,4 +90,23 @@ class SecurityVault(context: Context) {
         if (stored.isNotEmpty()) return stored
         return BuildConfig.GEMINI_API_KEY.trim()
     }
+
+    fun effectiveApiKeyFor(provider: AiProvider): String {
+        if (provider == AiProvider.GEMINI) return effectiveGeminiKey()
+        return get(provider.vaultKeyName).trim()
+    }
+
+    fun effectiveBaseUrlFor(provider: AiProvider): String {
+        if (provider == AiProvider.CUSTOM) {
+            return get("CUSTOM_AI_BASE_URL").trim().ifEmpty { provider.defaultBaseUrl }
+        }
+        return provider.defaultBaseUrl
+    }
+
+    fun isProviderConfigured(provider: AiProvider): Boolean {
+        return when (provider) {
+            AiProvider.CUSTOM -> get("CUSTOM_AI_BASE_URL").isNotBlank() || get(provider.vaultKeyName).isNotBlank()
+            else -> effectiveApiKeyFor(provider).isNotBlank()
+        }
+    }
 }

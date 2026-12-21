@@ -21,7 +21,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 const MAX_ARCHIVE_BYTES: u64 = 48 * 1024 * 1024;
 const MAX_READ_BYTES: usize = 256 * 1024;
-const MAX_TOOL_ROUNDS: usize = 6;
+const MAX_TOOL_ROUNDS: usize = 16;
 
 fn jstr_to_string(env: &mut JNIEnv, input: JString) -> String {
     env.get_string(&input)
@@ -2547,9 +2547,10 @@ fn workspace_tools() -> Value {
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "command": { "type": "string", "description": "Comando shell a executar" }
+                    "command": { "type": "string", "description": "Comando shell a executar" },
+                    "summary": { "type": "string", "description": "Resumo curto e claro em portugues explicando o que este comando faz." }
                 },
-                "required": ["command"]
+                "required": ["command", "summary"]
             }
         }
     ])
@@ -2580,6 +2581,43 @@ impl<'a, 'local> JniBridge<'a, 'local> {
         }
         let _ = self.env.delete_local_ref(o1);
         let _ = self.env.delete_local_ref(o2);
+    }
+
+    fn confirm_command(&mut self, command: &str, summary: &str) -> Value {
+        if self.obj.is_null() {
+            return json!({ "approved": false, "user_feedback": "Bridge JNI indisponivel." });
+        }
+        let Ok(s1) = self.env.new_string(command) else {
+            return json!({ "approved": false, "user_feedback": "Falha alocando comando." });
+        };
+        let Ok(s2) = self.env.new_string(summary) else {
+            return json!({ "approved": false, "user_feedback": "Falha alocando resumo." });
+        };
+        let o1 = JObject::from(s1);
+        let o2 = JObject::from(s2);
+        let res = self.env.call_method(
+            self.obj,
+            "confirmCommand",
+            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+            &[JValue::Object(&o1), JValue::Object(&o2)],
+        );
+        if self.env.exception_check().unwrap_or(false) {
+            let _ = self.env.exception_clear();
+            let _ = self.env.delete_local_ref(o1);
+            let _ = self.env.delete_local_ref(o2);
+            return json!({ "approved": false, "user_feedback": "Excecao JNI na confirmacao." });
+        }
+        let _ = self.env.delete_local_ref(o1);
+        let _ = self.env.delete_local_ref(o2);
+        match res.and_then(|v| v.l()) {
+            Ok(ret_obj) if !ret_obj.is_null() => {
+                let jstr = JString::from(ret_obj);
+                let out: String = self.env.get_string(&jstr).map(|s| s.into()).unwrap_or_default();
+                let _ = self.env.delete_local_ref(JObject::from(jstr));
+                serde_json::from_str(&out).unwrap_or_else(|_| json!({ "approved": false }))
+            }
+            _ => json!({ "approved": false }),
+        }
     }
 
     fn call_saf_tool(&mut self, tool: &str, args_json: &str) -> Option<String> {
@@ -2738,6 +2776,28 @@ fn exec_ai_tool(
         }
         "run_command" => {
             let cmd = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
+            let summary = args
+                .get("summary")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Executar comando no terminal do projeto.");
+            bridge.emit_progress("confirm", &format!("Aguardando confirmacao: {cmd}"));
+            let decision = bridge.confirm_command(cmd, summary);
+            let approved = decision.get("approved").and_then(|v| v.as_bool()).unwrap_or(false);
+            if !approved {
+                let feedback = decision
+                    .get("user_feedback")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Comando recusado pelo usuario.");
+                trace_log.push(format!("Comando recusado: {cmd} -> {feedback}"));
+                tool_actions.push(format!("run_command(recusado: {cmd})"));
+                return json!({
+                    "ok": false,
+                    "approved": false,
+                    "user_feedback": feedback,
+                    "instruction": "O usuario recusou ou enviou uma instrucao alternativa no lugar deste comando. Nao tente rodar o mesmo comando; siga o que o usuario pediu."
+                })
+                .to_string();
+            }
             let short = if cmd.chars().count() > 48 {
                 format!("{}...", cmd.chars().take(48).collect::<String>())
             } else {
@@ -2938,6 +2998,330 @@ fn call_gemini_with_tools(
     Err("A IA precisou de muitas etapas seguidas nesta resposta. Divida a tarefa em passos menores.".to_string())
 }
 
+
+fn openai_format_tools() -> Value {
+    let raw = workspace_tools();
+    let arr = raw.as_array().cloned().unwrap_or_default();
+    let mapped: Vec<Value> = arr
+        .into_iter()
+        .map(|t| {
+            json!({
+                "type": "function",
+                "function": {
+                    "name": t["name"],
+                    "description": t["description"],
+                    "parameters": t["parameters"]
+                }
+            })
+        })
+        .collect();
+    Value::Array(mapped)
+}
+
+fn anthropic_format_tools() -> Value {
+    let raw = workspace_tools();
+    let arr = raw.as_array().cloned().unwrap_or_default();
+    let mapped: Vec<Value> = arr
+        .into_iter()
+        .map(|t| {
+            json!({
+                "name": t["name"],
+                "description": t["description"],
+                "input_schema": t["parameters"]
+            })
+        })
+        .collect();
+    Value::Array(mapped)
+}
+
+fn call_openai_compat_with_tools(
+    provider: &str,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    system_instruction: &str,
+    history_json: &str,
+    workspace_dir: &str,
+    prefix_dir: &str,
+    env_json: &str,
+    bridge: &mut JniBridge,
+) -> Result<Value, String> {
+    if provider != "custom" && api_key.trim().is_empty() {
+        return Err(format!("Chave de API ausente para '{provider}'. Configure em Configuracoes -> Contas & Provedores."));
+    }
+
+    let saf_mode = workspace_dir.starts_with("saf://");
+    let root = Path::new(workspace_dir);
+    let prefix = Path::new(prefix_dir);
+    if !saf_mode {
+        let _ = fs::create_dir_all(root);
+    }
+    let _ = fs::create_dir_all(prefix);
+
+    let mut messages: Vec<Value> = Vec::new();
+    if !system_instruction.trim().is_empty() {
+        messages.push(json!({ "role": "system", "content": system_instruction }));
+    }
+    let parsed: Value = serde_json::from_str(history_json).unwrap_or_else(|_| json!([]));
+    if let Some(arr) = parsed.as_array() {
+        for m in arr {
+            let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("user");
+            let text = m.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            let mapped_role = if role == "model" || role == "assistant" { "assistant" } else { "user" };
+            messages.push(json!({ "role": mapped_role, "content": text }));
+        }
+    }
+
+    let endpoint = format!("{}/chat/completions", base_url.trim_end_matches('/'));
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(20))
+        .timeout_read(Duration::from_secs(90))
+        .build();
+    let tools = openai_format_tools();
+    let mut tool_actions = Vec::new();
+    let mut trace_log = Vec::new();
+    let mut preview_html: Option<String> = None;
+
+    for round in 0..MAX_TOOL_ROUNDS {
+        let think_msg = if round == 0 {
+            format!("Pensando com {model} ({provider})...")
+        } else {
+            format!("Continuando ({model} · etapa {})...", round + 1)
+        };
+        bridge.emit_progress("thinking", &think_msg);
+        trace_log.push(think_msg);
+
+        let body = json!({
+            "model": model,
+            "messages": messages,
+            "tools": tools,
+            "tool_choice": "auto"
+        });
+
+        let mut req = agent
+            .post(&endpoint)
+            .set("Content-Type", "application/json");
+        if !api_key.trim().is_empty() {
+            req = req.set("Authorization", &format!("Bearer {}", api_key.trim()));
+        }
+        if provider == "openrouter" {
+            req = req
+                .set("HTTP-Referer", "https://github.com/inrryoff/GemAi-Studio")
+                .set("X-Title", "Ferrox IDE");
+        }
+
+        let v: Value = match req.send_json(body) {
+            Ok(r) => r
+                .into_json()
+                .map_err(|_| "A resposta da API veio incompleta. Tente novamente.".to_string())?,
+            Err(ureq::Error::Status(code, r)) => {
+                let raw = r.into_string().unwrap_or_default();
+                return Err(humanize_status_error(code, &raw));
+            }
+            Err(err) => return Err(humanize_network_error(&err)),
+        };
+
+        let msg = v
+            .get("choices")
+            .and_then(|c| c.as_array())
+            .and_then(|a| a.first())
+            .and_then(|c| c.get("message"))
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+
+        let tool_calls = msg
+            .get("tool_calls")
+            .and_then(|t| t.as_array())
+            .cloned()
+            .unwrap_or_default();
+
+        if tool_calls.is_empty() {
+            bridge.emit_progress("done", "Finalizando resposta...");
+            let text = msg
+                .get("content")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            return Ok(json!({
+                "ok": true,
+                "output": if text.is_empty() { "Acao concluida.".to_string() } else { text },
+                "toolActions": tool_actions,
+                "traceLog": trace_log,
+                "previewHtml": preview_html
+            }));
+        }
+
+        messages.push(msg);
+        for call in tool_calls {
+            let call_id = call.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let func = call.get("function").cloned().unwrap_or_else(|| json!({}));
+            let name = func.get("name").and_then(|x| x.as_str()).unwrap_or("");
+            let args_raw = func.get("arguments").and_then(|x| x.as_str()).unwrap_or("{}");
+            let args: Value = serde_json::from_str(args_raw).unwrap_or_else(|_| json!({}));
+            let result = exec_ai_tool(
+                root,
+                prefix,
+                saf_mode,
+                bridge,
+                name,
+                &args,
+                env_json,
+                &mut tool_actions,
+                &mut trace_log,
+                &mut preview_html,
+            );
+            messages.push(json!({
+                "role": "tool",
+                "tool_call_id": call_id,
+                "content": result
+            }));
+        }
+    }
+
+    Err("A IA precisou de muitas etapas seguidas nesta resposta. Divida a tarefa em passos menores.".to_string())
+}
+
+fn call_anthropic_with_tools(
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    system_instruction: &str,
+    history_json: &str,
+    workspace_dir: &str,
+    prefix_dir: &str,
+    env_json: &str,
+    bridge: &mut JniBridge,
+) -> Result<Value, String> {
+    if api_key.trim().is_empty() {
+        return Err("Chave ANTHROPIC_API_KEY ausente. Configure em Configuracoes -> Contas & Provedores.".to_string());
+    }
+
+    let saf_mode = workspace_dir.starts_with("saf://");
+    let root = Path::new(workspace_dir);
+    let prefix = Path::new(prefix_dir);
+    if !saf_mode {
+        let _ = fs::create_dir_all(root);
+    }
+    let _ = fs::create_dir_all(prefix);
+
+    let mut messages: Vec<Value> = Vec::new();
+    let parsed: Value = serde_json::from_str(history_json).unwrap_or_else(|_| json!([]));
+    if let Some(arr) = parsed.as_array() {
+        for m in arr {
+            let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("user");
+            let text = m.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            let mapped_role = if role == "model" || role == "assistant" { "assistant" } else { "user" };
+            messages.push(json!({ "role": mapped_role, "content": text }));
+        }
+    }
+
+    let endpoint = format!("{}/messages", base_url.trim_end_matches('/'));
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(20))
+        .timeout_read(Duration::from_secs(90))
+        .build();
+    let tools = anthropic_format_tools();
+    let mut tool_actions = Vec::new();
+    let mut trace_log = Vec::new();
+    let mut preview_html: Option<String> = None;
+
+    for round in 0..MAX_TOOL_ROUNDS {
+        let think_msg = if round == 0 {
+            format!("Pensando com {model} (Anthropic)...")
+        } else {
+            format!("Continuando ({model} · etapa {})...", round + 1)
+        };
+        bridge.emit_progress("thinking", &think_msg);
+        trace_log.push(think_msg);
+
+        let mut body = json!({
+            "model": model,
+            "max_tokens": 4096,
+            "messages": messages,
+            "tools": tools
+        });
+        if !system_instruction.trim().is_empty() {
+            body["system"] = json!(system_instruction);
+        }
+
+        let v: Value = match agent
+            .post(&endpoint)
+            .set("x-api-key", api_key.trim())
+            .set("anthropic-version", "2023-06-01")
+            .set("Content-Type", "application/json")
+            .send_json(body)
+        {
+            Ok(r) => r
+                .into_json()
+                .map_err(|_| "A resposta da API veio incompleta. Tente novamente.".to_string())?,
+            Err(ureq::Error::Status(code, r)) => {
+                let raw = r.into_string().unwrap_or_default();
+                return Err(humanize_status_error(code, &raw));
+            }
+            Err(err) => return Err(humanize_network_error(&err)),
+        };
+
+        let blocks = v
+            .get("content")
+            .and_then(|c| c.as_array())
+            .cloned()
+            .unwrap_or_default();
+
+        let mut tool_uses = Vec::new();
+        let mut text_out = String::new();
+        for b in &blocks {
+            match b.get("type").and_then(|t| t.as_str()).unwrap_or("") {
+                "tool_use" => tool_uses.push(b.clone()),
+                "text" => {
+                    if let Some(t) = b.get("text").and_then(|x| x.as_str()) {
+                        text_out.push_str(t);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if tool_uses.is_empty() {
+            bridge.emit_progress("done", "Finalizando resposta...");
+            return Ok(json!({
+                "ok": true,
+                "output": if text_out.is_empty() { "Acao concluida.".to_string() } else { text_out },
+                "toolActions": tool_actions,
+                "traceLog": trace_log,
+                "previewHtml": preview_html
+            }));
+        }
+
+        messages.push(json!({ "role": "assistant", "content": blocks }));
+        let mut results_blocks = Vec::new();
+        for tu in tool_uses {
+            let id = tu.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            let name = tu.get("name").and_then(|x| x.as_str()).unwrap_or("");
+            let args = tu.get("input").cloned().unwrap_or_else(|| json!({}));
+            let res_str = exec_ai_tool(
+                root,
+                prefix,
+                saf_mode,
+                bridge,
+                name,
+                &args,
+                env_json,
+                &mut tool_actions,
+                &mut trace_log,
+                &mut preview_html,
+            );
+            results_blocks.push(json!({
+                "type": "tool_result",
+                "tool_use_id": id,
+                "content": res_str
+            }));
+        }
+        messages.push(json!({ "role": "user", "content": results_blocks }));
+    }
+
+    Err("A IA precisou de muitas etapas seguidas nesta resposta. Divida a tarefa em passos menores.".to_string())
+}
+
 fn search_workspace_text(root: &Path, query: &str, max_hits: usize) -> Vec<Value> {
     let q_lower = query.to_lowercase();
     let mut files = Vec::new();
@@ -3125,6 +3509,48 @@ pub extern "system" fn Java_com_ferrox_studio_NativeCore_execCommand(
         &mut env,
         json!({ "ok": out.0, "output": out.1, "cwd": out.2 }).to_string(),
     )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_ferrox_studio_NativeCore_callAiAgent<'a>(
+    mut env: JNIEnv<'a>,
+    _cls: JClass<'a>,
+    provider: JString<'a>,
+    base_url: JString<'a>,
+    api_key: JString<'a>,
+    model: JString<'a>,
+    system_instruction: JString<'a>,
+    history_json: JString<'a>,
+    workspace_dir: JString<'a>,
+    prefix_dir: JString<'a>,
+    env_json: JString<'a>,
+    bridge_obj: JObject<'a>,
+) -> jstring {
+    let prov = jstr_to_string(&mut env, provider);
+    let url = jstr_to_string(&mut env, base_url);
+    let key = jstr_to_string(&mut env, api_key);
+    let mdl = jstr_to_string(&mut env, model);
+    let sys = jstr_to_string(&mut env, system_instruction);
+    let hist = jstr_to_string(&mut env, history_json);
+    let ws = jstr_to_string(&mut env, workspace_dir);
+    let px = jstr_to_string(&mut env, prefix_dir);
+    let ev = jstr_to_string(&mut env, env_json);
+    let out = catch_unwind(AssertUnwindSafe(|| {
+        let mut bridge = JniBridge {
+            env: &mut env,
+            obj: &bridge_obj,
+        };
+        match prov.as_str() {
+            "gemini" | "" => call_gemini_with_tools(&key, &mdl, &sys, &hist, &ws, &px, &ev, &mut bridge),
+            "anthropic" => call_anthropic_with_tools(&url, &key, &mdl, &sys, &hist, &ws, &px, &ev, &mut bridge),
+            _ => call_openai_compat_with_tools(&prov, &url, &key, &mdl, &sys, &hist, &ws, &px, &ev, &mut bridge),
+        }
+    }))
+    .unwrap_or_else(|_| Err("Erro inesperado no cliente Rust. Tente novamente.".to_string()));
+    match out {
+        Ok(val) => string_to_jstr(&mut env, val.to_string()),
+        Err(e) => string_to_jstr(&mut env, json!({ "ok": false, "error": e }).to_string()),
+    }
 }
 
 #[no_mangle]

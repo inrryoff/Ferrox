@@ -67,6 +67,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.ferrox.studio.AiCatalog
+import com.ferrox.studio.AiProvider
 import com.ferrox.studio.GitHubDeviceCode
 import com.ferrox.studio.GoogleAccountSummary
 
@@ -86,6 +88,7 @@ val GEMINI_MODEL_OPTIONS = listOf(
 
 @Composable
 fun SettingsOverlay(
+    activeProvider: AiProvider,
     activeModel: String,
     customInstruction: String,
     vaultKeys: List<String>,
@@ -96,7 +99,7 @@ fun SettingsOverlay(
     prefixPath: String,
     pkgStatus: String,
     pkgBusy: Boolean,
-    onSelectModel: (String) -> Unit,
+    onSelectProviderAndModel: (AiProvider, String) -> Unit,
     onChangeCustomInstruction: (String) -> Unit,
     onSaveSecret: (String, String) -> Unit,
     onRemoveSecret: (String) -> Unit,
@@ -159,37 +162,130 @@ fun SettingsOverlay(
                 ) {
                     item {
                         SectionHeader(
-                            icon = Icons.Default.Memory,
-                            title = "Modelo da IA (Gemini)",
-                            subtitle = "Escolha um modelo especifico ou informe o ID exato abaixo."
+                            icon = Icons.Default.Key,
+                            title = "Contas & Provedores de IA",
+                            subtitle = "Adicione chaves de acesso ou endpoint local para usar qualquer agente abaixo (AES-256-GCM)."
                         )
                     }
-                    items(GEMINI_MODEL_OPTIONS) { opt ->
-                        val selected = activeModel == opt.id
-                        Row(
+                    items(AiProvider.entries) { prov ->
+                        val isConfigured = vaultKeys.contains(prov.vaultKeyName) ||
+                            (prov == AiProvider.CUSTOM && vaultKeys.contains("CUSTOM_AI_BASE_URL"))
+                        var provKeyDraft by remember(prov) { mutableStateOf("") }
+                        var provUrlDraft by remember(prov) { mutableStateOf(prov.defaultBaseUrl) }
+
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(if (selected) ElevatedBg else SurfaceBg)
+                                .background(SurfaceBg)
                                 .border(
                                     1.dp,
-                                    if (selected) AccentEmerald else HairlineBorder,
+                                    if (isConfigured) AccentRustBright.copy(alpha = 0.65f) else HairlineBorder,
                                     RoundedCornerShape(10.dp)
                                 )
-                                .clickable { onSelectModel(opt.id) }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(
-                                if (selected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                                null,
-                                tint = if (selected) AccentEmerald else TextSecondary,
-                                modifier = Modifier.size(18.dp)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    prov.displayName,
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    if (isConfigured) "Conectado" else "Nao conectado",
+                                    color = if (isConfigured) AccentYellow else TextSecondary,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.5.sp
+                                )
+                            }
+                            Text(prov.authSubtitle, color = TextSecondary, fontSize = 11.sp)
+                            if (prov == AiProvider.CUSTOM) {
+                                OutlinedTextField(
+                                    value = provUrlDraft,
+                                    onValueChange = { provUrlDraft = it },
+                                    singleLine = true,
+                                    label = { Text("Base URL (Ollama / OpenAI compat)", fontSize = 10.5.sp) },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = provKeyDraft,
+                                    onValueChange = { provKeyDraft = it },
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    label = { Text(prov.vaultKeyName, fontSize = 10.5.sp) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Button(
+                                    onClick = {
+                                        if (prov == AiProvider.CUSTOM && provUrlDraft.isNotBlank()) {
+                                            onSaveSecret("CUSTOM_AI_BASE_URL", provUrlDraft.trim())
+                                        }
+                                        if (provKeyDraft.isNotBlank()) {
+                                            onSaveSecret(prov.vaultKeyName, provKeyDraft.trim())
+                                            provKeyDraft = ""
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = AccentRust)
+                                ) {
+                                    Text("Salvar", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        HorizontalDivider(color = HairlineBorder, modifier = Modifier.padding(vertical = 4.dp))
+                        SectionHeader(
+                            icon = Icons.Default.Memory,
+                            title = "Modelos por Agente",
+                            subtitle = "Escolha o provedor e o modelo ativo para o chat."
+                        )
+                    }
+                    AiCatalog.modelsByProvider.forEach { (prov, models) ->
+                        item(key = "agent_header_${prov.id}") {
+                            Text(
+                                text = prov.displayName,
+                                color = AccentRustBright,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.5.sp,
+                                modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
                             )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(opt.title, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                Text("${opt.id} · ${opt.note}", color = TextSecondary, fontSize = 11.sp)
+                        }
+                        items(models, key = { "${prov.id}_${it.id}" }) { opt ->
+                            val selected = activeProvider == prov && activeModel == opt.id
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) ElevatedBg else SurfaceBg)
+                                    .border(
+                                        1.dp,
+                                        if (selected) AccentRustBright else HairlineBorder,
+                                        RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable { onSelectProviderAndModel(prov, opt.id) }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    if (selected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                                    null,
+                                    tint = if (selected) AccentRustBright else TextSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(opt.title, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("${opt.id} · ${opt.note}", color = TextSecondary, fontSize = 11.sp)
+                                }
                             }
                         }
                     }
@@ -205,16 +301,16 @@ fun SettingsOverlay(
                                 onValueChange = { customModelDraft = it },
                                 modifier = Modifier.weight(1f),
                                 singleLine = true,
-                                label = { Text("ID do modelo especifico", fontSize = 11.sp) }
+                                label = { Text("ID especifico em ${activeProvider.displayName}", fontSize = 11.sp) }
                             )
                             Button(
                                 onClick = {
                                     val clean = customModelDraft.trim()
-                                    if (clean.isNotEmpty()) onSelectModel(clean)
+                                    if (clean.isNotEmpty()) onSelectProviderAndModel(activeProvider, clean)
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = AccentCyan)
+                                colors = ButtonDefaults.buttonColors(containerColor = AccentRust)
                             ) {
-                                Text("Aplicar", color = Color(0xFF082F49), fontWeight = FontWeight.SemiBold)
+                                Text("Aplicar", color = Color.White, fontWeight = FontWeight.SemiBold)
                             }
                         }
                         Spacer(Modifier.height(8.dp))
@@ -243,9 +339,9 @@ fun SettingsOverlay(
                         ) {
                             listOf(
                                 "GEMINI_API_KEY" to "Gemini",
-                                "GITHUB_OAUTH_CLIENT_ID" to "GH ID",
-                                "GITHUB_TOKEN" to "GH Token",
-                                "GOOGLE_WEB_CLIENT_ID" to "Google ID"
+                                "OPENAI_API_KEY" to "OpenAI",
+                                "ANTHROPIC_API_KEY" to "Claude",
+                                "OPENROUTER_API_KEY" to "OpenRouter"
                             ).forEach { (preset, label) ->
                                 OutlinedButton(
                                     onClick = { secretKeyDraft = preset },
@@ -288,8 +384,8 @@ fun SettingsOverlay(
                             colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Default.Security, null, tint = Color(0xFF052E1E), modifier = Modifier.size(16.dp))
-                            Text("  Salvar cifrado no Cofre", color = Color(0xFF052E1E), fontWeight = FontWeight.SemiBold)
+                            Icon(Icons.Default.Security, null, tint = Color(0xFF1F0D04), modifier = Modifier.size(16.dp))
+                            Text("  Salvar cifrado no Cofre", color = Color(0xFF1F0D04), fontWeight = FontWeight.SemiBold)
                         }
                     }
 
@@ -388,7 +484,7 @@ fun SettingsOverlay(
                             ) {
                                 Text(
                                     if (githubConnected) "Reconectar GitHub (Device Flow)" else "Conectar GitHub (Device Flow · git push/pull)",
-                                    color = if (githubConnected) AccentEmerald else Color(0xFF052E1E),
+                                    color = if (githubConnected) AccentEmerald else Color(0xFF1F0D04),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -441,8 +537,8 @@ fun SettingsOverlay(
                                             },
                                             colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald)
                                         ) {
-                                            Icon(Icons.Default.ContentCopy, null, tint = Color(0xFF052E1E), modifier = Modifier.size(14.dp))
-                                            Text("  Copiar & Abrir GitHub", color = Color(0xFF052E1E), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                            Icon(Icons.Default.ContentCopy, null, tint = Color(0xFF1F0D04), modifier = Modifier.size(14.dp))
+                                            Text("  Copiar & Abrir GitHub", color = Color(0xFF1F0D04), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                                         }
                                         OutlinedButton(onClick = onCancelGitHubDeviceFlow) {
                                             Text("Cancelar", fontSize = 11.5.sp)
@@ -594,7 +690,7 @@ fun SettingsOverlay(
                     onClick = { showAuthHelpDialog = false },
                     colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald)
                 ) {
-                    Text("Entendi", color = Color(0xFF052E1E), fontWeight = FontWeight.SemiBold)
+                    Text("Entendi", color = Color(0xFF1F0D04), fontWeight = FontWeight.SemiBold)
                 }
             }
         )

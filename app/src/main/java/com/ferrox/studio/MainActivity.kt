@@ -117,6 +117,9 @@ import androidx.documentfile.provider.DocumentFile
 import com.ferrox.studio.ui.AccentAmber
 import com.ferrox.studio.ui.AccentCyan
 import com.ferrox.studio.ui.AccentEmerald
+import com.ferrox.studio.ui.AccentRust
+import com.ferrox.studio.ui.AccentRustBright
+import com.ferrox.studio.ui.AccentYellow
 import com.ferrox.studio.ui.AppReadyPopupDialog
 import com.ferrox.studio.ui.CanvasBg
 import com.ferrox.studio.ui.CardBorder
@@ -136,7 +139,9 @@ import com.ferrox.studio.ui.SurfaceBg
 import com.ferrox.studio.ui.TermsGplDialog
 import com.ferrox.studio.ui.TextPrimary
 import com.ferrox.studio.ui.TextSecondary
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -148,6 +153,12 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+
+private data class PendingCommandApproval(
+    val command: String,
+    val summary: String,
+    val deferred: CompletableDeferred<String>
+)
 
 private enum class Tab(val label: String, val icon: ImageVector) {
     CHAT("Chat", Icons.Default.AutoAwesome),
@@ -259,9 +270,15 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
     }
 
     var activeTab by remember { mutableStateOf(Tab.CHAT) }
+    var activeProvider by remember {
+        val savedProv = appPrefs.getString("active_provider", AiProvider.GEMINI.id) ?: AiProvider.GEMINI.id
+        mutableStateOf(AiProvider.fromId(savedProv))
+    }
     var activeModel by remember {
         mutableStateOf(appPrefs.getString("active_model", "gemini-3.5-flash-lite") ?: "gemini-3.5-flash-lite")
     }
+    var autoApproveSessionCommands by remember { mutableStateOf(false) }
+    var pendingCommandApproval by remember { mutableStateOf<PendingCommandApproval?>(null) }
     var customInstruction by remember {
         mutableStateOf(appPrefs.getString("custom_instruction", "") ?: "")
     }
@@ -319,6 +336,7 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
     }
 
     fun startNewSession() {
+        autoApproveSessionCommands = false
         currentSessionId = UUID.randomUUID().toString()
         messages.clear()
         expandedTraceMsgIndices = emptySet()
@@ -540,11 +558,12 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
     fun sendChat(prompt: String) {
         val clean = prompt.trim()
         if (clean.isEmpty() || chatBusy) return
-        val apiKey = vault.effectiveGeminiKey()
-        if (apiKey.isEmpty()) {
+        val apiKey = vault.effectiveApiKeyFor(activeProvider)
+        val baseUrl = vault.effectiveBaseUrlFor(activeProvider)
+        if (activeProvider != AiProvider.CUSTOM && apiKey.isEmpty()) {
             messages += ChatEntry(
                 role = "model",
-                text = "Nenhuma chave `GEMINI_API_KEY` configurada no Cofre. Toque abaixo para adicionar sua chave.",
+                text = "Nenhuma chave `${activeProvider.vaultKeyName}` configurada para **${activeProvider.displayName}**. Abra a engrenagem (Configuracoes -> Contas & Provedores) para conectar.",
                 isError = true
             )
             persistCurrentSession()
@@ -571,13 +590,30 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                 projectRoot = projectRoot,
                 customInstruction = customInstruction
             )
-            val bridge = WorkspaceRepo.createAiBridge(ctx, projectRoot) { stage, detail ->
-                scope.launch(Dispatchers.Main) {
-                    liveStatus = detail
-                    liveTrace.add("[$stage] $detail")
+            val bridge = WorkspaceRepo.createAiBridge(
+                ctx = ctx,
+                root = projectRoot,
+                onProgressUpdate = { stage, detail ->
+                    scope.launch(Dispatchers.Main) {
+                        liveStatus = detail
+                        liveTrace.add("[$stage] $detail")
+                    }
+                },
+                onConfirmCommand = { cmd, summary ->
+                    if (autoApproveSessionCommands) {
+                        JSONObject().put("approved", true).toString()
+                    } else {
+                        val deferred = CompletableDeferred<String>()
+                        scope.launch(Dispatchers.Main) {
+                            pendingCommandApproval = PendingCommandApproval(cmd, summary, deferred)
+                        }
+                        runBlocking { deferred.await() }
+                    }
                 }
-            }
+            )
             val res = NativeCore.chatWithTools(
+                provider = activeProvider.id,
+                baseUrl = baseUrl,
                 apiKey = apiKey,
                 model = activeModel,
                 systemInstruction = sys,
@@ -683,7 +719,7 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                         maxLines = 1
                     )
                     Text(
-                        "v0.1.0-beta · $activeModel · ${skillMode.shortTitle}",
+                        "${activeProvider.displayName} · $activeModel · ${skillMode.shortTitle}",
                         color = AccentCyan,
                         fontSize = 10.5.sp,
                         fontFamily = FontFamily.Monospace,
@@ -715,7 +751,7 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                             ) {
                                 Text(
                                     account!!.displayName.firstOrNull()?.uppercase() ?: "G",
-                                    color = Color(0xFF052E1E),
+                                    color = Color(0xFF1F0D04),
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 13.sp
                                 )
@@ -1033,8 +1069,8 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                                                 colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald),
                                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                                             ) {
-                                                Icon(Icons.Default.Visibility, null, tint = Color(0xFF052E1E), modifier = Modifier.size(15.dp))
-                                                Text("  Abrir Preview HTML", color = Color(0xFF052E1E), fontSize = 12.sp)
+                                                Icon(Icons.Default.Visibility, null, tint = Color(0xFF1F0D04), modifier = Modifier.size(15.dp))
+                                                Text("  Abrir Preview HTML", color = Color(0xFF1F0D04), fontSize = 12.sp)
                                             }
                                         }
                                     }
@@ -1135,7 +1171,7 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                                 Icon(
                                     Icons.AutoMirrored.Filled.Send,
                                     contentDescription = "Enviar",
-                                    tint = if (!chatBusy && chatInput.isNotBlank()) Color(0xFF052E1E) else TextSecondary
+                                    tint = if (!chatBusy && chatInput.isNotBlank()) Color(0xFF1F0D04) else TextSecondary
                                 )
                             }
                         }
@@ -1267,8 +1303,8 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                                 colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                             ) {
-                                Icon(Icons.Default.FolderShared, null, tint = Color(0xFF052E1E), modifier = Modifier.size(15.dp))
-                                Text(" Abrir Pasta", color = Color(0xFF052E1E), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                Icon(Icons.Default.FolderShared, null, tint = Color(0xFF1F0D04), modifier = Modifier.size(15.dp))
+                                Text(" Abrir Pasta", color = Color(0xFF1F0D04), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                             }
                             OutlinedButton(
                                 onClick = { pickFiles.launch(arrayOf("*/*")) },
@@ -1615,8 +1651,8 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                                 colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                             ) {
-                                Icon(Icons.Default.Add, null, tint = Color(0xFF052E1E), modifier = Modifier.size(15.dp))
-                                Text(" Nova", color = Color(0xFF052E1E), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Icon(Icons.Default.Add, null, tint = Color(0xFF1F0D04), modifier = Modifier.size(15.dp))
+                                Text(" Nova", color = Color(0xFF1F0D04), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
 
@@ -1747,7 +1783,7 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald)
                 ) {
-                    Text("Criar", color = Color(0xFF052E1E), fontWeight = FontWeight.SemiBold)
+                    Text("Criar", color = Color(0xFF1F0D04), fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
@@ -1766,9 +1802,137 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
         )
     }
 
+
+    // Dialog interativo de confirmacao de comando pela IA
+    pendingCommandApproval?.let { req ->
+        var alternativeReply by remember(req) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = {
+                pendingCommandApproval = null
+                req.deferred.complete(
+                    JSONObject()
+                        .put("approved", false)
+                        .put("user_feedback", "Comando recusado pelo usuario.")
+                        .toString()
+                )
+            },
+            containerColor = SurfaceBg,
+            title = {
+                Text(
+                    "Executar comando no terminal?",
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.5.sp
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(CanvasBg)
+                            .border(1.dp, CardBorder, RoundedCornerShape(8.dp))
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            text = req.command,
+                            color = AccentCyan,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp
+                        )
+                    }
+                    Text(
+                        text = req.summary.ifBlank { "A IA solicitou executar este comando no workspace." },
+                        color = TextSecondary,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp
+                    )
+                    OutlinedTextField(
+                        value = alternativeReply,
+                        onValueChange = { alternativeReply = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 2,
+                        maxLines = 4,
+                        label = { Text("Responder ou pedir outra coisa no lugar", fontSize = 11.sp) },
+                        placeholder = { Text("Ex: Use outro comando ou explique antes...", fontSize = 11.5.sp) }
+                    )
+                    if (alternativeReply.isNotBlank()) {
+                        Button(
+                            onClick = {
+                                val reply = alternativeReply.trim()
+                                pendingCommandApproval = null
+                                req.deferred.complete(
+                                    JSONObject()
+                                        .put("approved", false)
+                                        .put("user_feedback", reply)
+                                        .toString()
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = ElevatedBg)
+                        ) {
+                            Text("Enviar resposta no lugar do comando", color = TextPrimary, fontSize = 12.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            pendingCommandApproval = null
+                            req.deferred.complete(
+                                JSONObject()
+                                    .put("approved", false)
+                                    .put(
+                                        "user_feedback",
+                                        alternativeReply.trim().ifBlank { "Comando recusado pelo usuario." }
+                                    )
+                                    .toString()
+                            )
+                        },
+                        border = androidx.compose.foundation.BorderStroke(1.dp, HairlineBorder),
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                    ) {
+                        Text("Recusar", color = TextSecondary, fontSize = 11.5.sp, maxLines = 1)
+                    }
+                    Button(
+                        onClick = {
+                            pendingCommandApproval = null
+                            req.deferred.complete(JSONObject().put("approved", true).toString())
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentYellow),
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                    ) {
+                        Text("Aceitar", color = Color(0xFF1F1400), fontWeight = FontWeight.Bold, fontSize = 11.5.sp, maxLines = 1)
+                    }
+                    Button(
+                        onClick = {
+                            autoApproveSessionCommands = true
+                            pendingCommandApproval = null
+                            req.deferred.complete(JSONObject().put("approved", true).toString())
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentRust),
+                        modifier = Modifier.weight(1.25f),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                    ) {
+                        Text("Aceitar tudo", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.5.sp, maxLines = 1)
+                    }
+                }
+            }
+        )
+    }
+
     // Full-screen Gear Settings Overlay
     if (showSettingsOverlay) {
         SettingsOverlay(
+            activeProvider = activeProvider,
             activeModel = activeModel,
             customInstruction = customInstruction,
             vaultKeys = vaultKeys,
@@ -1779,10 +1943,14 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
             prefixPath = prefixDir.absolutePath,
             pkgStatus = pkgStatus,
             pkgBusy = pkgBusy,
-            onSelectModel = { mdl ->
+            onSelectProviderAndModel = { prov, mdl ->
+                activeProvider = prov
                 activeModel = mdl
-                appPrefs.edit().putString("active_model", mdl).apply()
-                Toast.makeText(ctx, "Modelo ativo: $mdl", Toast.LENGTH_SHORT).show()
+                appPrefs.edit()
+                    .putString("active_provider", prov.id)
+                    .putString("active_model", mdl)
+                    .apply()
+                Toast.makeText(ctx, "Ativo: ${prov.displayName} · $mdl", Toast.LENGTH_SHORT).show()
             },
             onChangeCustomInstruction = { txtVal ->
                 customInstruction = txtVal
