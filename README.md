@@ -2,7 +2,7 @@
 
 **Pacote Android:** `com.ferrox.studio` · **Licenca:** GNU GPLv3 · **Autor:** Inrry Castro (`inrryoff`)
 
-IDE Android nativa em **Rust (`libferrox_core.so`) + Kotlin / Jetpack Compose** (Android 7 API 24 ate Android 17 `targetSdk = 37`), otimizada com **R8 Full Mode**, **ProfileInstaller (ART AOT)** e inicializacao assincrona sem bloqueio na thread principal.
+IDE Android nativa em **Rust (`libferrox_core.so`) + Kotlin / Jetpack Compose** (Android 7 API 24 ate Android 9 `targetSdk = 28`), otimizada com **R8 Full Mode**, **ProfileInstaller (ART AOT)** e inicializacao assincrona sem bloqueio na thread principal.
 
 ## Recursos principais
 - **Git nativo em Rust (`git`)**: `init`, `status`, `add`, `commit`, `log`, `branch`, `remote`, `clone`, `pull` e `push` (via GitHub REST/Git Data API com Device Flow ou `GITHUB_TOKEN`).

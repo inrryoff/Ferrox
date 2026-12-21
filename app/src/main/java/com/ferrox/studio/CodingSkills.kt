@@ -59,7 +59,7 @@ object CodingSkills {
             appendLine("Skills e padroes da industria ativos para o modo [${mode.shortTitle} / ${mode.badge}]:")
             when (mode) {
                 SkillMode.ANDROID -> {
-                    appendLine("- Arquitetura Android moderna: Kotlin, Jetpack Compose + Material 3, Gradle Kotlin DSL, sem bibliotecas obsoletas, respeitando minSdk 24 ate targetSdk 37.")
+                    appendLine("- Arquitetura Android moderna: Kotlin, Jetpack Compose + Material 3, Gradle Kotlin DSL, sem bibliotecas obsoletas, respeitando minSdk 24 ate targetSdk 28.")
                     appendLine("- Seguranca: Zero secrets hardcoded, HTTPS obrigatorio, Keystore AES-256-GCM para credenciais, sem rastreadores.")
                     appendLine("- REGRA DE COMPILACAO E HARDWARE: Avalie a RAM (${hardware.totalRamMb} MB) e armazenamento (${String.format("%.1f", hardware.freeStorageGb)} GB livres). Projetos Android Gradle completos ou com Rust/NDK NAO devem tentar rodar gradle local no celular se o hardware nao suportar.")
                     appendLine("- Quando o app APK for grande ou exigir Gradle/NDK/Android SDK completo: gere TODOS os arquivos fonte no workspace + `.github/workflows/build-apk.yml` (usando Java 17, Android SDK e upload-artifact) + `README.md`, e explique passo a passo para o usuario como subir ao GitHub e baixar o APK em Actions.")

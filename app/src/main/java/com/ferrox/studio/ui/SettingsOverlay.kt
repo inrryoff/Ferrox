@@ -355,8 +355,6 @@ fun SettingsOverlay(
                         Spacer(Modifier.height(6.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-<<<<<<< HEAD
-=======
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             listOf(
@@ -376,7 +374,6 @@ fun SettingsOverlay(
                         Spacer(Modifier.height(6.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
->>>>>>> dfa5258 (teste 1)
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             OutlinedTextField(
@@ -658,11 +655,7 @@ fun SettingsOverlay(
                             "  1. Acesse github.com -> Settings -> Developer settings -> OAuth Apps -> New OAuth App.\n" +
                             "  2. Application name: Ferrox.\n" +
                             "  3. Homepage URL: https://github.com\n" +
-<<<<<<< HEAD
-                            "  4. Callback URL: com.ferrox.studio:/oauth2redirect\n" +
-=======
                             "  4. Callback URL: https://github.com\n" +
->>>>>>> dfa5258 (teste 1)
                             "  5. Crie o app, marque 'Enable Device Flow' e salve.\n" +
                             "  6. Copie o Client ID e cole em GITHUB_OAUTH_CLIENT_ID no Cofre (nao precisa de Client Secret!).\n" +
                             "- Opcao B (Token direto):\n" +

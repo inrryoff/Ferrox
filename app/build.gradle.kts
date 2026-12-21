@@ -36,8 +36,6 @@ android {
         }
     }
 
-<<<<<<< HEAD
-=======
     signingConfigs {
         create("release") {
             val ksFile = file("ferrox-release.jks")
@@ -52,22 +50,17 @@ android {
             }
         }
     }
->>>>>>> dfa5258 (teste 1)
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             isDebuggable = false
-<<<<<<< HEAD
-            signingConfig = signingConfigs.getByName("debug")
-=======
             val relKs = file("ferrox-release.jks")
             signingConfig = if (relKs.exists() && readProp("KEYSTORE_PASSWORD").isNotEmpty()) {
                 signingConfigs.getByName("release")
             } else {
                 signingConfigs.getByName("debug")
             }
->>>>>>> dfa5258 (teste 1)
             ndk {
                 debugSymbolLevel = "NONE"
             }
