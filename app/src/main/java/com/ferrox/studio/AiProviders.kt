@@ -1,5 +1,13 @@
 package com.ferrox.studio
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+
 enum class AiProvider(
     val id: String,
     val displayName: String,
@@ -51,6 +59,7 @@ enum class AiProvider(
     );
 
     companion object {
+        val onlineProviders: List<AiProvider> = listOf(GEMINI, OPENAI, ANTHROPIC, OPENROUTER, GROQ)
         fun fromId(id: String): AiProvider = entries.firstOrNull { it.id == id } ?: GEMINI
     }
 }
@@ -61,6 +70,138 @@ data class AiModelOption(
     val title: String,
     val note: String
 )
+
+data class CascadeCandidate(
+    val provider: AiProvider,
+    val model: String
+)
+
+data class McpServerConfig(
+    val id: String,
+    val name: String,
+    val transport: String,
+    val target: String,
+    val enabled: Boolean = true
+)
+
+object AiAdmissionFilter {
+    private val blockedKeywords = listOf(
+        "embed", "embedding", "text-embedding", "bge-", "e5-", "nomic-embed",
+        "whisper", "tts", "audio-preview", "realtime-audio", "transcribe", "speech",
+        "dall-e", "dalle", "imagen", "flux", "stable-diffusion", "sdxl",
+        "midjourney", "veo", "sora", "lyria", "moderation"
+    )
+
+    fun validateModel(modelId: String): Pair<Boolean, String?> {
+        val clean = modelId.trim().lowercase()
+        if (clean.isBlank()) return false to "Informe um ID de modelo de texto/chat valido."
+        val hit = blockedKeywords.firstOrNull { clean.contains(it) }
+        if (hit != null) {
+            return false to "Modelo '$modelId' bloqueado pelo Filtro de Admissao (tipo '$hit' nao suporta chat de texto)."
+        }
+        return true to null
+    }
+}
+
+object AiKeyDetector {
+    fun detectByPrefix(rawKey: String): AiProvider? {
+        val k = rawKey.trim()
+        if (k.isEmpty()) return null
+        return when {
+            k.startsWith("AIza") -> AiProvider.GEMINI
+            k.startsWith("sk-ant-") -> AiProvider.ANTHROPIC
+            k.startsWith("sk-or-") -> AiProvider.OPENROUTER
+            k.startsWith("gsk_") -> AiProvider.GROQ
+            k.startsWith("sk-") -> AiProvider.OPENAI
+            else -> null
+        }
+    }
+
+    suspend fun detectOnlineProvider(rawKey: String): AiProvider? {
+        val clean = rawKey.trim()
+        if (clean.isEmpty()) return null
+        detectByPrefix(clean)?.let { return it }
+        return withContext(Dispatchers.IO) {
+            fun probe(urlStr: String, headers: Map<String, String>): Boolean {
+                var conn: HttpURLConnection? = null
+                return try {
+                    conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 4500
+                        readTimeout = 4500
+                        headers.forEach { (k, v) -> setRequestProperty(k, v) }
+                    }
+                    conn.responseCode in 200..299
+                } catch (_: Exception) {
+                    false
+                } finally {
+                    conn?.disconnect()
+                }
+            }
+            val enc = URLEncoder.encode(clean, "UTF-8")
+            when {
+                probe("https://generativelanguage.googleapis.com/v1beta/models?key=$enc", emptyMap()) -> AiProvider.GEMINI
+                probe("https://api.openai.com/v1/models", mapOf("Authorization" to "Bearer $clean")) -> AiProvider.OPENAI
+                probe("https://api.anthropic.com/v1/models", mapOf("x-api-key" to clean, "anthropic-version" to "2023-06-01")) -> AiProvider.ANTHROPIC
+                probe("https://openrouter.ai/api/v1/auth/key", mapOf("Authorization" to "Bearer $clean")) -> AiProvider.OPENROUTER
+                probe("https://api.groq.com/openai/v1/models", mapOf("Authorization" to "Bearer $clean")) -> AiProvider.GROQ
+                else -> null
+            }
+        }
+    }
+}
+
+object OrchestratorCodec {
+    fun encodeCascade(list: List<CascadeCandidate>): String {
+        val arr = JSONArray()
+        list.forEach { arr.put(JSONObject().put("provider", it.provider.id).put("model", it.model)) }
+        return arr.toString()
+    }
+
+    fun decodeCascade(raw: String): List<CascadeCandidate> {
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+                val p = AiProvider.fromId(obj.optString("provider"))
+                val m = obj.optString("model").trim()
+                if (m.isBlank() || !AiAdmissionFilter.validateModel(m).first) null else CascadeCandidate(p, m)
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun encodeMcpServers(list: List<McpServerConfig>): String {
+        val arr = JSONArray()
+        list.forEach {
+            arr.put(
+                JSONObject()
+                    .put("id", it.id)
+                    .put("name", it.name)
+                    .put("transport", it.transport)
+                    .put("command", if (it.transport == "stdio") it.target else "")
+                    .put("url", if (it.transport != "stdio") it.target else "")
+                    .put("enabled", it.enabled)
+            )
+        }
+        return arr.toString()
+    }
+
+    fun decodeMcpServers(raw: String): List<McpServerConfig> {
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val transport = o.optString("transport", "stdio").lowercase().let { if (it == "sse" || it == "http") "sse" else "stdio" }
+                val target = if (transport == "stdio") o.optString("command") else o.optString("url")
+                val id = o.optString("id").ifBlank { "mcp_${i + 1}" }
+                if (target.isBlank()) null
+                else McpServerConfig(id = id, name = o.optString("name", id), transport = transport, target = target, enabled = o.optBoolean("enabled", true))
+            }
+        }.getOrDefault(emptyList())
+    }
+}
 
 object AiCatalog {
     val modelsByProvider: Map<AiProvider, List<AiModelOption>> = linkedMapOf(

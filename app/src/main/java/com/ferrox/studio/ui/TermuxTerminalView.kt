@@ -11,27 +11,31 @@ import android.view.MotionEvent
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.SystemUpdateAlt
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +58,7 @@ import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 
@@ -75,10 +80,19 @@ private fun ensurePrefixLayout(workspacePath: String, prefixPath: String): File 
         """
         export PREFIX="$prefixPath"
         export HOME="$workspacePath"
+        export ZDOTDIR="$workspacePath"
         export TMPDIR="$prefixPath/tmp"
+        export LD_LIBRARY_PATH="$prefixPath/lib"
         export PATH="$prefixPath/bin:/system/bin:/system/xbin"
-        export PS1='~ $ '
-
+        if [ -n "${'$'}ZSH_VERSION" ]; then
+          PROMPT='%F{cyan}%~%f %F{green}%#%f '
+          HISTFILE="${'$'}HOME/.zsh_history"
+          HISTSIZE=2000
+          SAVEHIST=2000
+          bindkey -e 2>/dev/null || true
+        else
+          export PS1='~ $ '
+        fi
         _ferrox_bridge() {
           _cmd="$1"
           shift
@@ -101,18 +115,13 @@ private fun ensurePrefixLayout(workspacePath: String, prefixPath: String): File 
             usleep 50000 2>/dev/null || sleep 0.1 2>/dev/null || sleep 1
             _n=${'$'}((_n + 1))
           done
-          if [ -f "${'$'}_out" ]; then
-            cat "${'$'}_out"
-          fi
+          if [ -f "${'$'}_out" ]; then cat "${'$'}_out"; fi
           _code=0
-          if [ -f "${'$'}_rc" ]; then
-            _code=$(cat "${'$'}_rc" 2>/dev/null)
-          fi
+          if [ -f "${'$'}_rc" ]; then _code=$(cat "${'$'}_rc" 2>/dev/null); fi
           rm -f "${'$'}_done"
           printf '\033]2;Ferrox PTY\007'
           return "${'$'}{_code:-0}"
         }
-
         pkg() { _ferrox_bridge pkg "${'$'}@"; }
         apt() { _ferrox_bridge apt "${'$'}@"; }
         zip() { _ferrox_bridge zip "${'$'}@"; }
@@ -124,7 +133,15 @@ private fun ensurePrefixLayout(workspacePath: String, prefixPath: String): File 
         which() { _ferrox_bridge which "${'$'}@"; }
         uname() { _ferrox_bridge uname "${'$'}@"; }
         whoami() { _ferrox_bridge whoami "${'$'}@"; }
+        if [ -z "${'$'}ZSH_VERSION" ] && [ -z "${'$'}FERROX_NO_ZSH" ] && [ -x "${'$'}PREFIX/bin/zsh" ]; then
+          export SHELL="${'$'}PREFIX/bin/zsh"
+          exec "${'$'}PREFIX/bin/zsh" -i
+        fi
         """.trimIndent() + "\n",
+        Charsets.UTF_8
+    )
+    File(workspacePath, ".zshrc").writeText(
+        "if [ -f \"\$HOME/.ferrox_shrc\" ]; then . \"\$HOME/.ferrox_shrc\"; fi\n",
         Charsets.UTF_8
     )
     return shrc
@@ -144,6 +161,7 @@ fun EmbeddedTermuxPty(
     prefixPath: String,
     envMap: Map<String, String>,
     bridgeEnvJson: String,
+    onBackToChat: () -> Unit = {},
     onToast: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -152,6 +170,7 @@ fun EmbeddedTermuxPty(
     var altArmed by remember { mutableStateOf(false) }
     var sessionSeed by remember { mutableIntStateOf(0) }
     var terminalViewRef by remember { mutableStateOf<TerminalView?>(null) }
+    var bootstrapBusy by remember { mutableStateOf(false) }
 
     val shrcFile = remember(workspacePath, prefixPath, sessionSeed) {
         ensurePrefixLayout(workspacePath, prefixPath)
@@ -162,6 +181,22 @@ fun EmbeddedTermuxPty(
         else JSONObject().apply {
             envMap.forEach { (k, v) -> put(k, v) }
         }.toString()
+    }
+
+    LaunchedEffect(prefixPath) {
+        val marker = File(prefixPath, ".ferrox_bootstrapped")
+        val zshBin = File(prefixPath, "bin/zsh")
+        if (!marker.exists() || !zshBin.exists()) {
+            bootstrapBusy = true
+            val res = withContext(Dispatchers.IO) {
+                NativeCore.runCommand(workspacePath, prefixPath, "", "pkg bootstrap", envJsonString)
+            }
+            if (res.ok) {
+                runCatching { marker.writeText("1", Charsets.UTF_8) }
+                sessionSeed += 1
+            }
+            bootstrapBusy = false
+        }
     }
 
     val sessionClient = remember(context, workspacePath, prefixPath, envJsonString) {
@@ -257,10 +292,12 @@ fun EmbeddedTermuxPty(
     val session = remember(workspacePath, prefixPath, sessionSeed) {
         val baseEnv = mutableListOf(
             "HOME=$workspacePath",
+            "ZDOTDIR=$workspacePath",
             "PWD=$workspacePath",
             "PREFIX=$prefixPath",
             "TMPDIR=$prefixPath/tmp",
             "ENV=${shrcFile.absolutePath}",
+            "LD_LIBRARY_PATH=$prefixPath/lib",
             "PS1=~ \$ ",
             "PATH=$prefixPath/bin:/system/bin:/system/xbin",
             "TERM=xterm-256color",
@@ -268,7 +305,7 @@ fun EmbeddedTermuxPty(
         )
         envMap.forEach { (k, v) ->
             if (k.matches(Regex("^[A-Za-z_][A-Za-z0-9_]*$")) &&
-                k !in setOf("HOME", "PWD", "PREFIX", "TMPDIR", "ENV", "PS1", "PATH")
+                k !in setOf("HOME", "ZDOTDIR", "PWD", "PREFIX", "TMPDIR", "ENV", "LD_LIBRARY_PATH", "PS1", "PATH")
             ) {
                 baseEnv += "$k=$v"
             }
@@ -375,46 +412,35 @@ fun EmbeddedTermuxPty(
         }
     }
 
+    val zshActive = remember(prefixPath, sessionSeed, bootstrapBusy) {
+        File(prefixPath, "bin/zsh").canExecute()
+    }
+
     Column(modifier = Modifier.fillMaxSize().background(CanvasBg)) {
-        // Barra compacta de status + atalhos $PREFIX / pkg
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(SurfaceBg)
-                .border(1.dp, HairlineBorder)
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+            modifier = Modifier.fillMaxWidth().background(SurfaceBg).border(1.dp, HairlineBorder).padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            IconButton(onClick = onBackToChat, modifier = Modifier.size(30.dp)) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Voltar ao Chat", tint = AccentEmerald, modifier = Modifier.size(18.dp))
+            }
             Text(
-                "~ $  Termux PTY · \$PREFIX",
-                color = AccentEmerald,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.SemiBold
+                when {
+                    bootstrapBusy -> "Inicializando \$PREFIX + zsh..."
+                    zshActive -> "zsh · Termux PTY · \$PREFIX"
+                    else -> "~ $  Termux PTY · \$PREFIX"
+                },
+                color = if (bootstrapBusy) AccentCyan else AccentEmerald,
+                fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f)
             )
-            Spacer(Modifier.weight(1f))
-            TextButton(
-                onClick = { session.write("pkg bootstrap\n") },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-            ) {
-                Icon(Icons.Default.SystemUpdateAlt, null, tint = AccentCyan, modifier = Modifier.size(14.dp))
-                Text(" Bootstrap", color = AccentCyan, fontSize = 11.sp)
+            IconButton(onClick = { session.write("clear\n") }, modifier = Modifier.size(30.dp)) {
+                Icon(Icons.Default.CleaningServices, "Limpar", tint = TextSecondary, modifier = Modifier.size(16.dp))
             }
-            TextButton(
-                onClick = { session.write("clear\n") },
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-            ) {
-                Icon(Icons.Default.CleaningServices, null, tint = TextSecondary, modifier = Modifier.size(14.dp))
-            }
-            TextButton(
-                onClick = { sessionSeed += 1 },
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-            ) {
-                Icon(Icons.Default.Refresh, null, tint = TextSecondary, modifier = Modifier.size(14.dp))
+            IconButton(onClick = { sessionSeed += 1 }, modifier = Modifier.size(30.dp)) {
+                Icon(Icons.Default.Refresh, "Reiniciar", tint = TextSecondary, modifier = Modifier.size(16.dp))
             }
         }
-
         AndroidView(
             modifier = Modifier
                 .weight(1f)
@@ -444,55 +470,78 @@ fun EmbeddedTermuxPty(
             }
         )
 
-        // Termux extra-keys bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(SurfaceBg)
-                .border(1.dp, HairlineBorder)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        // Barra semi-rolante em blocos (switch) estilo Termux original
+        val pagerState = rememberPagerState(pageCount = { 3 })
+
+        @Composable
+        fun TermKeyBox(label: String, active: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
+            Box(
+                modifier = modifier.height(34.dp).clip(RoundedCornerShape(6.dp))
+                    .background(if (active) AccentEmerald else ElevatedBg)
+                    .border(1.dp, HairlineBorder, RoundedCornerShape(6.dp))
+                    .clickable(onClick = onClick),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(label, color = if (active) CanvasBg else TextPrimary, fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+        }
+
+        Column(
+            modifier = Modifier.fillMaxWidth().background(SurfaceBg).border(1.dp, HairlineBorder).padding(horizontal = 6.dp, vertical = 5.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            @Composable
-            fun ExtraKey(label: String, active: Boolean = false, onClick: () -> Unit) {
-                TextButton(
-                    onClick = onClick,
-                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 2.dp),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (active) AccentEmerald else ElevatedBg)
-                        .border(1.dp, HairlineBorder, RoundedCornerShape(6.dp))
-                ) {
-                    Text(
-                        label,
-                        color = if (active) CanvasBg else TextPrimary,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
+            HorizontalPager(state = pagerState, modifier = Modifier.fillMaxWidth()) { page ->
+                when (page) {
+                    0 -> Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TermKeyBox("TAB", modifier = Modifier.weight(1f)) { session.write("\t") }
+                            TermKeyBox("ESC", modifier = Modifier.weight(1f)) { session.write("\u001b") }
+                            TermKeyBox("CTRL", active = ctrlArmed, modifier = Modifier.weight(1f)) { ctrlArmed = !ctrlArmed }
+                            TermKeyBox("ALT", active = altArmed, modifier = Modifier.weight(1f)) { altArmed = !altArmed }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TermKeyBox("←", modifier = Modifier.weight(1f)) { session.write("\u001b[D") }
+                            TermKeyBox("↓", modifier = Modifier.weight(1f)) { session.write("\u001b[B") }
+                            TermKeyBox("↑", modifier = Modifier.weight(1f)) { session.write("\u001b[A") }
+                            TermKeyBox("→", modifier = Modifier.weight(1f)) { session.write("\u001b[C") }
+                        }
+                    }
+                    1 -> Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TermKeyBox("/", modifier = Modifier.weight(1f)) { session.write("/") }
+                            TermKeyBox("-", modifier = Modifier.weight(1f)) { session.write("-") }
+                            TermKeyBox("|", modifier = Modifier.weight(1f)) { session.write("|") }
+                            TermKeyBox("~", modifier = Modifier.weight(1f)) { session.write("~") }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TermKeyBox("&&", modifier = Modifier.weight(1f)) { session.write("&& ") }
+                            TermKeyBox(">", modifier = Modifier.weight(1f)) { session.write("> ") }
+                            TermKeyBox("*", modifier = Modifier.weight(1f)) { session.write("*") }
+                            TermKeyBox("^C", modifier = Modifier.weight(1f)) { session.write("\u0003") }
+                        }
+                    }
+                    else -> Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TermKeyBox("pkg", modifier = Modifier.weight(1f)) { session.write("pkg ") }
+                            TermKeyBox("git", modifier = Modifier.weight(1f)) { session.write("git ") }
+                            TermKeyBox("zsh", modifier = Modifier.weight(1f)) { session.write("zsh\n") }
+                            TermKeyBox("curl", modifier = Modifier.weight(1f)) { session.write("curl ") }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TermKeyBox("ls", modifier = Modifier.weight(1f)) { session.write("ls -la\n") }
+                            TermKeyBox("pwd", modifier = Modifier.weight(1f)) { session.write("pwd\n") }
+                            TermKeyBox("HOME", modifier = Modifier.weight(1f)) { session.write("\$HOME") }
+                            TermKeyBox("^D", modifier = Modifier.weight(1f)) { session.write("\u0004") }
+                        }
+                    }
                 }
             }
-
-            ExtraKey("ESC") { session.write("\u001b") }
-            ExtraKey("TAB") { session.write("\t") }
-            ExtraKey("CTRL", active = ctrlArmed) { ctrlArmed = !ctrlArmed }
-            ExtraKey("ALT", active = altArmed) { altArmed = !altArmed }
-            ExtraKey("↑") { session.write("\u001b[A") }
-            ExtraKey("↓") { session.write("\u001b[B") }
-            ExtraKey("←") { session.write("\u001b[D") }
-            ExtraKey("→") { session.write("\u001b[C") }
-            ExtraKey("*") { session.write("*") }
-            ExtraKey("/") { session.write("/") }
-            ExtraKey("-") { session.write("-") }
-            ExtraKey("|") { session.write("|") }
-            ExtraKey("&&") { session.write("&& ") }
-            ExtraKey(">") { session.write("> ") }
-            ExtraKey("^C") { session.write("\u0003") }
-            ExtraKey("pkg") { session.write("pkg ") }
-            ExtraKey("git") { session.write("git ") }
-            ExtraKey("curl") { session.write("curl ") }
-            ExtraKey("boot") { session.write("pkg bootstrap\n") }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                repeat(3) { idx ->
+                    val selected = pagerState.currentPage == idx
+                    Box(modifier = Modifier.padding(horizontal = 3.dp).width(if (selected) 16.dp else 6.dp).height(4.dp).clip(CircleShape).background(if (selected) AccentEmerald else HairlineBorder))
+                }
+            }
         }
     }
 }

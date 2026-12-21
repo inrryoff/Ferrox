@@ -56,6 +56,7 @@ import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
@@ -222,6 +223,19 @@ private fun extForLang(lang: String): String = when (lang.lowercase()) {
     else -> "txt"
 }
 
+private fun isDestructiveCommand(cmd: String): Boolean {
+    val lower = cmd.lowercase()
+    return lower.contains("rm -rf") || lower.contains("rm -fr") || lower.contains("mkfs") ||
+        lower.contains("dd if=") || lower.contains("chmod -r") || lower.contains("> /dev/") ||
+        lower.contains("git reset --hard") || lower.contains("git clean -fd") || lower.contains(":(){")
+}
+
+private suspend fun buildQuickWorkspaceSnapshot(ctx: Context, root: ProjectRoot): String = withContext(Dispatchers.IO) {
+    val entries = runCatching { WorkspaceRepo.listEntries(ctx, root, "") }.getOrDefault(emptyList())
+    if (entries.isEmpty()) return@withContext "(workspace vazio)"
+    entries.take(30).joinToString(", ") { e -> if (e.isDirectory) "${e.name}/" else "${e.name} (${e.sizeBytes}B)" }
+}
+
 private fun buildEnvMap(vault: SecurityVault): Map<String, String> {
     return runCatching {
         val obj = JSONObject(vault.exportEnvJson())
@@ -287,6 +301,15 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
         mutableStateOf(runCatching { SkillMode.valueOf(saved) }.getOrDefault(SkillMode.ANDROID))
     }
     var showSettingsOverlay by remember { mutableStateOf(false) }
+    var modelMenuOpen by remember { mutableStateOf(false) }
+    var cascadeList by remember {
+        mutableStateOf(OrchestratorCodec.decodeCascade(appPrefs.getString("cascade_queue", "") ?: ""))
+    }
+    var mcpServers by remember {
+        mutableStateOf(OrchestratorCodec.decodeMcpServers(appPrefs.getString("mcp_servers", "") ?: ""))
+    }
+    var mcpStatus by remember { mutableStateOf("") }
+    var mcpBusy by remember { mutableStateOf(false) }
 
     // Active project root (Internal OR Shared SAF directory without copying!)
     var projectRoot by remember { mutableStateOf<ProjectRoot>(ProjectRoot.Internal(internalWorkspace)) }
@@ -448,6 +471,9 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                 vaultKeys = loadedKeys
             }
             NativeCore.ensureLoaded()
+            val encodedMcp = OrchestratorCodec.encodeMcpServers(mcpServers)
+            val syncRes = NativeCore.discoverMcp(prefixDir.absolutePath, encodedMcp)
+            withContext(Dispatchers.Main) { if (syncRes.ok) mcpStatus = syncRes.output }
         }
     }
     var oauthStatus by remember { mutableStateOf("") }
@@ -558,12 +584,23 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
     fun sendChat(prompt: String) {
         val clean = prompt.trim()
         if (clean.isEmpty() || chatBusy) return
-        val apiKey = vault.effectiveApiKeyFor(activeProvider)
-        val baseUrl = vault.effectiveBaseUrlFor(activeProvider)
-        if (activeProvider != AiProvider.CUSTOM && apiKey.isEmpty()) {
+
+        val (validActive, rejectMsg) = AiAdmissionFilter.validateModel(activeModel)
+        if (!validActive) {
+            messages += ChatEntry(role = "model", text = rejectMsg ?: "Modelo invalido.", isError = true)
+            persistCurrentSession()
+            return
+        }
+
+        val rawCandidates = listOf(CascadeCandidate(activeProvider, activeModel)) + cascadeList
+        val candidates = rawCandidates.distinct().filter { cand ->
+            AiAdmissionFilter.validateModel(cand.model).first &&
+                (cand.provider == AiProvider.CUSTOM || vault.effectiveApiKeyFor(cand.provider).isNotEmpty())
+        }
+        if (candidates.isEmpty()) {
             messages += ChatEntry(
                 role = "model",
-                text = "Nenhuma chave `${activeProvider.vaultKeyName}` configurada para **${activeProvider.displayName}**. Abra a engrenagem (Configuracoes -> Contas & Provedores) para conectar.",
+                text = "Nenhuma chave configurada para **${activeProvider.displayName}** (ou fila de fallback). Abra a engrenagem -> IA Online / IA Local.",
                 isError = true
             )
             persistCurrentSession()
@@ -573,9 +610,9 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
         messages += ChatEntry("user", clean)
         chatInput = ""
         chatBusy = true
-        liveStatus = "Iniciando $activeModel (${skillMode.shortTitle})..."
+        liveStatus = "Analisando projeto (${skillMode.shortTitle})..."
         liveTrace.clear()
-        liveTrace.add("[init] $liveStatus")
+        liveTrace.add("[init] Cascata: ${candidates.joinToString(" -> ") { it.model }}")
         liveTraceExpanded = false
         persistCurrentSession()
 
@@ -584,12 +621,19 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
             messages.filterNot { it.isError }.takeLast(14).forEach { m ->
                 hist.put(JSONObject().put("role", m.role).put("text", m.text))
             }
+            val wsSnapshot = buildQuickWorkspaceSnapshot(ctx, projectRoot)
+            val extSecretNames = vault.listExternalApiSecrets()
+            val termSummary = "zsh / sh · \$PREFIX=${prefixDir.absolutePath} · pkg & git ativos"
             val sys = CodingSkills.buildSystemInstruction(
                 mode = skillMode,
                 hardware = hardwareInfo,
                 projectRoot = projectRoot,
-                customInstruction = customInstruction
+                customInstruction = customInstruction,
+                workspaceSnapshot = wsSnapshot,
+                availableApiKeys = extSecretNames,
+                terminalSummary = termSummary
             )
+
             val bridge = WorkspaceRepo.createAiBridge(
                 ctx = ctx,
                 root = projectRoot,
@@ -600,48 +644,81 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                     }
                 },
                 onConfirmCommand = { cmd, summary ->
-                    if (autoApproveSessionCommands) {
+                    val dangerous = isDestructiveCommand(cmd)
+                    if (autoApproveSessionCommands && !dangerous) {
                         JSONObject().put("approved", true).toString()
                     } else {
+                        val warnSummary = if (dangerous) "[ALERTA DE AUDITORIA] Comando potencialmente destrutivo! $summary" else summary
                         val deferred = CompletableDeferred<String>()
                         scope.launch(Dispatchers.Main) {
-                            pendingCommandApproval = PendingCommandApproval(cmd, summary, deferred)
+                            pendingCommandApproval = PendingCommandApproval(cmd, warnSummary, deferred)
                         }
                         runBlocking { deferred.await() }
                     }
                 }
             )
-            val res = NativeCore.chatWithTools(
-                provider = activeProvider.id,
-                baseUrl = baseUrl,
-                apiKey = apiKey,
-                model = activeModel,
-                systemInstruction = sys,
-                historyJson = hist.toString(),
-                workspaceDir = projectRoot.enginePath(),
-                prefixDir = prefixDir.absolutePath,
-                envJson = vault.exportEnvJson(),
-                bridge = bridge
-            )
 
-            val combinedTrace = if (res.traceLog.isNotEmpty()) res.traceLog else liveTrace.toList()
-            messages += ChatEntry(
-                role = "model",
-                text = res.output,
-                actions = res.toolActions,
-                traceLog = combinedTrace,
-                previewHtml = res.previewHtml,
-                isError = !res.ok
-            )
-            if (res.toolActions.isNotEmpty()) refreshFiles()
-            if (!res.previewHtml.isNullOrBlank()) {
-                previewTitle = "index.html"
-                previewHtml = res.previewHtml
-                showPreviewCode = false
-                previewReloadKey += 1
-                previewUpdateCounter += 1
-                pendingCelebrationKey = previewUpdateCounter
-                pendingCelebrationSummary = extractAiSummary(res.output)
+            val envJsonStr = vault.exportEnvJson()
+            val wsPath = projectRoot.enginePath()
+            val pxPath = prefixDir.absolutePath
+            var winnerRes: CoreResult? = null
+            var winnerCand: CascadeCandidate? = null
+            var lastErrorMsg = ""
+
+            for ((idx, cand) in candidates.withIndex()) {
+                liveStatus = "Executando com ${cand.provider.displayName} · ${cand.model}..."
+                liveTrace.add("[cascade#${idx + 1}] ${cand.provider.id}:${cand.model}")
+                val res = NativeCore.chatWithTools(
+                    provider = cand.provider.id,
+                    baseUrl = vault.effectiveBaseUrlFor(cand.provider),
+                    apiKey = vault.effectiveApiKeyFor(cand.provider),
+                    model = cand.model,
+                    systemInstruction = sys,
+                    historyJson = hist.toString(),
+                    workspaceDir = wsPath,
+                    prefixDir = pxPath,
+                    envJson = envJsonStr,
+                    bridge = bridge
+                )
+                if (res.ok) {
+                    winnerRes = res
+                    winnerCand = cand
+                    break
+                }
+                lastErrorMsg = res.output
+                liveTrace.add("[fallback] ${cand.model} falhou (${res.output.take(120)})")
+                if (!res.fallbackNeeded && idx == candidates.lastIndex) break
+            }
+
+            if (winnerRes != null && winnerCand != null) {
+                val combinedTrace = if (winnerRes.traceLog.isNotEmpty()) winnerRes.traceLog else liveTrace.toList()
+                val signedOutput = winnerRes.output.trimEnd() +
+                    "\n\n---\n⚡ *Executado com ${winnerCand.provider.displayName} · ${winnerCand.model}*"
+                messages += ChatEntry(
+                    role = "model",
+                    text = signedOutput,
+                    actions = winnerRes.toolActions,
+                    traceLog = combinedTrace,
+                    previewHtml = winnerRes.previewHtml,
+                    isError = false
+                )
+                if (winnerRes.toolActions.isNotEmpty()) refreshFiles()
+                if (!winnerRes.previewHtml.isNullOrBlank()) {
+                    previewTitle = "index.html"
+                    previewHtml = winnerRes.previewHtml
+                    showPreviewCode = false
+                    previewReloadKey += 1
+                    previewUpdateCounter += 1
+                    pendingCelebrationKey = previewUpdateCounter
+                    pendingCelebrationSummary = extractAiSummary(winnerRes.output)
+                }
+            } else {
+                messages += ChatEntry(
+                    role = "model",
+                    text = "Todos os modelos da cascata falharam. Ultimo erro: $lastErrorMsg",
+                    traceLog = liveTrace.toList(),
+                    isError = true
+                )
             }
             persistCurrentSession()
             chatBusy = false
@@ -706,26 +783,62 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                     )
                 }
                 Spacer(Modifier.width(10.dp))
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { showSettingsOverlay = true }
-                ) {
-                    Text(
-                        "Ferrox",
-                        color = TextPrimary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        maxLines = 1
-                    )
-                    Text(
-                        "${activeProvider.displayName} · $activeModel · ${skillMode.shortTitle}",
-                        color = AccentCyan,
-                        fontSize = 10.5.sp,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                Box(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.fillMaxWidth().clickable { modelMenuOpen = true }) {
+                        Text("Ferrox", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "${activeProvider.displayName} · $activeModel",
+                                color = AccentCyan, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Icon(Icons.Default.ExpandMore, contentDescription = "Trocar modelo", tint = AccentCyan, modifier = Modifier.size(14.dp))
+                        }
+                    }
+                    DropdownMenu(expanded = modelMenuOpen, onDismissRequest = { modelMenuOpen = false }, containerColor = SurfaceBg) {
+                        val sortedProviders = AiProvider.entries.sortedByDescending { prov ->
+                            vaultKeys.contains(prov.vaultKeyName) || (prov == AiProvider.CUSTOM && vaultKeys.contains("CUSTOM_AI_BASE_URL"))
+                        }
+                        sortedProviders.forEach { prov ->
+                            val isConfigured = vaultKeys.contains(prov.vaultKeyName) || (prov == AiProvider.CUSTOM && vaultKeys.contains("CUSTOM_AI_BASE_URL"))
+                            val models = (AiCatalog.modelsByProvider[prov] ?: emptyList()).filter { AiAdmissionFilter.validateModel(it.id).first }
+                            DropdownMenuItem(
+                                enabled = false,
+                                text = {
+                                    Text(
+                                        if (isConfigured) prov.displayName else "${prov.displayName} (Sem chave)",
+                                        color = if (isConfigured) AccentYellow else TextSecondary.copy(alpha = 0.45f),
+                                        fontSize = 11.sp, fontWeight = FontWeight.Bold
+                                    )
+                                },
+                                onClick = {}
+                            )
+                            models.forEach { opt ->
+                                val isCurrent = activeProvider == prov && activeModel == opt.id
+                                DropdownMenuItem(
+                                    enabled = isConfigured || prov == AiProvider.CUSTOM,
+                                    text = {
+                                        Text(
+                                            opt.title,
+                                            color = when {
+                                                !isConfigured && prov != AiProvider.CUSTOM -> TextSecondary.copy(alpha = 0.4f)
+                                                isCurrent -> AccentEmerald
+                                                else -> TextPrimary
+                                            },
+                                            fontSize = 12.5.sp
+                                        )
+                                    },
+                                    trailingIcon = if (isCurrent) { { Icon(Icons.Default.Check, null, tint = AccentEmerald, modifier = Modifier.size(15.dp)) } } else null,
+                                    onClick = {
+                                        modelMenuOpen = false
+                                        activeProvider = prov
+                                        activeModel = opt.id
+                                        appPrefs.edit().putString("active_provider", prov.id).putString("active_model", opt.id).apply()
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
 
                 // Circular Google Account Avatar + Menu
@@ -835,6 +948,7 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
             }
         },
         bottomBar = {
+            if (activeTab != Tab.TERM && activeTab != Tab.EDITOR) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -869,6 +983,7 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                         )
                     }
                 }
+            }
             }
         }
     ) { padding ->
@@ -911,7 +1026,7 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                             ) {
                                 Icon(Icons.Default.Add, null, tint = AccentEmerald, modifier = Modifier.size(14.dp))
-                                Text(" Nova", color = AccentEmerald, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                Text(" Novo App", color = AccentEmerald, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
 
@@ -1226,7 +1341,8 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                         },
                         onPreviewHtml = { html ->
                             openPreview(editorPath?.ifBlank { "editor.html" } ?: "editor.html", html)
-                        }
+                        },
+                        onBackToChat = { activeTab = Tab.CHAT }
                     )
                 }
 
@@ -1236,6 +1352,7 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                         prefixPath = prefixDir.absolutePath,
                         envMap = buildEnvMap(vault),
                         bridgeEnvJson = vault.exportEnvJson(),
+                        onBackToChat = { activeTab = Tab.CHAT },
                         onToast = { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show() }
                     )
                 }
@@ -1652,7 +1769,7 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                             ) {
                                 Icon(Icons.Default.Add, null, tint = Color(0xFF1F0D04), modifier = Modifier.size(15.dp))
-                                Text(" Nova", color = Color(0xFF1F0D04), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Text(" Novo App", color = Color(0xFF1F0D04), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
 
@@ -1936,6 +2053,10 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
             activeModel = activeModel,
             customInstruction = customInstruction,
             vaultKeys = vaultKeys,
+            cascadeList = cascadeList,
+            mcpServers = mcpServers,
+            mcpStatus = mcpStatus,
+            mcpBusy = mcpBusy,
             account = account,
             oauthStatus = oauthStatus,
             deviceCode = deviceCode,
@@ -1946,11 +2067,44 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
             onSelectProviderAndModel = { prov, mdl ->
                 activeProvider = prov
                 activeModel = mdl
-                appPrefs.edit()
-                    .putString("active_provider", prov.id)
-                    .putString("active_model", mdl)
-                    .apply()
+                appPrefs.edit().putString("active_provider", prov.id).putString("active_model", mdl).apply()
                 Toast.makeText(ctx, "Ativo: ${prov.displayName} · $mdl", Toast.LENGTH_SHORT).show()
+            },
+            onUpdateCascade = { nextList ->
+                cascadeList = nextList
+                appPrefs.edit().putString("cascade_queue", OrchestratorCodec.encodeCascade(nextList)).apply()
+            },
+            onSaveMcpServer = { srv ->
+                val updated = mcpServers.filterNot { it.id == srv.id } + srv
+                mcpServers = updated
+                val enc = OrchestratorCodec.encodeMcpServers(updated)
+                appPrefs.edit().putString("mcp_servers", enc).apply()
+                scope.launch {
+                    mcpBusy = true
+                    mcpStatus = NativeCore.discoverMcp(prefixDir.absolutePath, enc).output
+                    mcpBusy = false
+                }
+            },
+            onRemoveMcpServer = { id ->
+                val updated = mcpServers.filterNot { it.id == id }
+                mcpServers = updated
+                val enc = OrchestratorCodec.encodeMcpServers(updated)
+                appPrefs.edit().putString("mcp_servers", enc).apply()
+                scope.launch {
+                    mcpBusy = true
+                    mcpStatus = NativeCore.discoverMcp(prefixDir.absolutePath, enc).output
+                    mcpBusy = false
+                }
+            },
+            onSyncMcp = {
+                if (!mcpBusy) {
+                    mcpBusy = true
+                    val enc = OrchestratorCodec.encodeMcpServers(mcpServers)
+                    scope.launch {
+                        mcpStatus = NativeCore.discoverMcp(prefixDir.absolutePath, enc).output
+                        mcpBusy = false
+                    }
+                }
             },
             onChangeCustomInstruction = { txtVal ->
                 customInstruction = txtVal

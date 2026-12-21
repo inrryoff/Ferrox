@@ -109,4 +109,15 @@ class SecurityVault(context: Context) {
             else -> effectiveApiKeyFor(provider).isNotBlank()
         }
     }
+
+    fun listExternalApiSecrets(): List<String> = listKeys().filter { it !in INTERNAL_SECRET_KEYS }
+
+    companion object {
+        val INTERNAL_SECRET_KEYS = setOf(
+            "GEMINI_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
+            "OPENROUTER_API_KEY", "GROQ_API_KEY", "CUSTOM_AI_API_KEY",
+            "CUSTOM_AI_BASE_URL", "GOOGLE_WEB_CLIENT_ID",
+            "GITHUB_OAUTH_CLIENT_ID", "OAUTH_GITHUB_ACCESS_TOKEN"
+        )
+    }
 }

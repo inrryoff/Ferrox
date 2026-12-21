@@ -12,7 +12,8 @@ data class CoreResult(
     val cwd: String = "",
     val toolActions: List<String> = emptyList(),
     val traceLog: List<String> = emptyList(),
-    val previewHtml: String? = null
+    val previewHtml: String? = null,
+    val fallbackNeeded: Boolean = false
 )
 
 data class SearchHit(
@@ -91,6 +92,9 @@ object NativeCore {
     @JvmStatic
     private external fun exportZip(workspaceDir: String, outZipPath: String): String
 
+    @JvmStatic
+    private external fun syncMcpServers(prefixDir: String, serversJson: String): String
+
     suspend fun runCommand(
         workspaceDir: String,
         prefixDir: String,
@@ -129,6 +133,11 @@ object NativeCore {
             bridge
         )
         parseResult(raw)
+    }
+
+    suspend fun discoverMcp(prefixDir: String, serversJson: String): CoreResult = withContext(Dispatchers.IO) {
+        loadNativeIfNeeded()
+        parseResult(syncMcpServers(prefixDir, serversJson))
     }
 
     suspend fun countTokens(text: String): Int = withContext(Dispatchers.IO) {
@@ -214,7 +223,8 @@ object NativeCore {
                     ok = false,
                     output = obj.optString("error", obj.optString("output", "Erro no motor nativo.")),
                     cwd = obj.optString("cwd", ""),
-                    traceLog = traces
+                    traceLog = traces,
+                    fallbackNeeded = obj.optBoolean("fallbackNeeded", false)
                 )
             }
         }.getOrElse {

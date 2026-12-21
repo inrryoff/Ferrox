@@ -10,10 +10,12 @@ use sha1::{Digest as Sha1Digest, Sha1};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Cursor, Read, Write};
+use std::io::{self, BufRead, BufReader, Cursor, Read, Write};
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::time::Duration;
 use tar::{Archive, Builder, EntryType};
 use zip::write::SimpleFileOptions;
@@ -470,9 +472,7 @@ fn unpack_deb_into_prefix(deb_bytes: &[u8], prefix: &Path) -> Result<(Vec<String
     for entry in entries {
         let e = entry.map_err(|e| e.to_string())?;
         let etype = e.header().entry_type();
-        if etype.is_symlink() || etype.is_hard_link() {
-            continue;
-        }
+        let hdr_mode = e.header().mode().unwrap_or(0o644);
         let raw_p = e.path().map_err(|err| err.to_string())?.to_string_lossy().replace('\\', "/");
         let stripped = raw_p
             .trim_start_matches("./")
@@ -480,27 +480,34 @@ fn unpack_deb_into_prefix(deb_bytes: &[u8], prefix: &Path) -> Result<(Vec<String
             .trim_start_matches("data/data/com.termux/files/usr/")
             .trim_start_matches("data/data/com.termux/files/usr")
             .to_string();
-        if stripped.is_empty() {
+        if stripped.is_empty() || stripped == "." { continue; }
+        let dst = safe_dest_join(prefix, &stripped)?;
+        if etype.is_symlink() {
+            if let Ok(Some(link_target)) = e.link_name() {
+                let raw_t = link_target.to_string_lossy().to_string();
+                let fixed_t = if let Some(rest) = raw_t.strip_prefix("/data/data/com.termux/files/usr/") {
+                    prefix.join(rest).to_string_lossy().to_string()
+                } else { raw_t };
+                if let Some(parent) = dst.parent() { let _ = fs::create_dir_all(parent); }
+                let _ = fs::remove_file(&dst);
+                if symlink(&fixed_t, &dst).is_ok() { installed_files.push(stripped); }
+            }
             continue;
         }
-
-        let dst = safe_dest_join(prefix, &stripped)?;
+        if etype.is_hard_link() { continue; }
         if etype.is_dir() {
             fs::create_dir_all(&dst).map_err(|err| err.to_string())?;
         } else if etype == EntryType::Regular {
             total_unpacked = total_unpacked.saturating_add(e.size());
-            if total_unpacked > MAX_ARCHIVE_BYTES {
-                return Err("Pacote excede o limite de seguranca (48 MB).".to_string());
-            }
-            if let Some(parent) = dst.parent() {
-                fs::create_dir_all(parent).map_err(|err| err.to_string())?;
-            }
+            if total_unpacked > MAX_ARCHIVE_BYTES { return Err("Pacote excede o limite de seguranca (48 MB).".to_string()); }
+            if let Some(parent) = dst.parent() { fs::create_dir_all(parent).map_err(|err| err.to_string())?; }
             let mut buf = Vec::new();
             e.take(MAX_ARCHIVE_BYTES).read_to_end(&mut buf).map_err(|err| err.to_string())?;
-            if buf.starts_with(b"\x7fELF") && stripped.starts_with("bin/") {
-                elf_bins += 1;
-            }
+            let is_elf = buf.starts_with(b"\x7fELF");
+            if is_elf && stripped.starts_with("bin/") { elf_bins += 1; }
             fs::write(&dst, &buf).map_err(|err| err.to_string())?;
+            let should_exec = stripped.starts_with("bin/") || stripped.starts_with("libexec/") || is_elf || buf.starts_with(b"#!") || (hdr_mode & 0o111 != 0);
+            let _ = fs::set_permissions(&dst, fs::Permissions::from_mode(if should_exec { 0o755 } else { 0o644 }));
             installed_files.push(stripped);
         }
     }
@@ -644,68 +651,59 @@ fn run_pkg_command(prefix: &Path, args: &[String]) -> (bool, String) {
             }
         }
         "install" => {
-            let targets: Vec<&String> = args.iter().skip(1).filter(|a| !a.starts_with('-')).collect();
-            if targets.is_empty() {
-                return (false, "Uso: pkg install <pacote>".to_string());
-            }
-            let list = match load_cached_packages(prefix) {
-                Ok(l) => l,
-                Err(e) => return (false, e),
-            };
-            let agent = ureq::AgentBuilder::new()
-                .timeout_connect(Duration::from_secs(20))
-                .timeout_read(Duration::from_secs(90))
-                .build();
+            let targets: Vec<String> = args.iter().skip(1).filter(|a| !a.starts_with('-')).cloned().collect();
+            if targets.is_empty() { return (false, "Uso: pkg install <pacote>".to_string()); }
+            let list = match load_cached_packages(prefix) { Ok(l) => l, Err(e) => return (false, e) };
             let mut status_map = read_dpkg_status(prefix);
+            let mut install_queue: Vec<String> = Vec::new();
+            let mut visited: BTreeSet<String> = BTreeSet::new();
+            fn enqueue_with_deps(
+                name: &str, list: &[AptPkgMeta], status_map: &BTreeMap<String, Value>,
+                visited: &mut BTreeSet<String>, queue: &mut Vec<String>, is_root: bool,
+            ) -> Result<(), String> {
+                if !visited.insert(name.to_string()) || queue.len() >= 28 { return Ok(()); }
+                let Some(meta) = list.iter().find(|p| p.name == name) else {
+                    if is_root { return Err(format!("Pacote '{name}' nao encontrado. Rode `pkg search {name}`.")); }
+                    return Ok(());
+                };
+                if !is_root && status_map.contains_key(name) { return Ok(()); }
+                if !meta.depends.is_empty() {
+                    for clause in meta.depends.split(',') {
+                        let first_alt = clause.split('|').next().unwrap_or("").trim();
+                        let dep_name = first_alt.split(|c: char| c == '(' || c == ':' || c.is_whitespace()).next().unwrap_or("").trim();
+                        if !dep_name.is_empty() && dep_name != "dpkg" && dep_name != "dash" {
+                            let _ = enqueue_with_deps(dep_name, list, status_map, visited, queue, false);
+                        }
+                    }
+                }
+                queue.push(meta.name.clone());
+                Ok(())
+            }
+            for t in &targets {
+                if let Err(e) = enqueue_with_deps(t, &list, &status_map, &mut visited, &mut install_queue, true) {
+                    return (false, e);
+                }
+            }
+            let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(20)).timeout_read(Duration::from_secs(90)).build();
             let mut reports = Vec::new();
-
-            for pkg_name in targets {
-                let Some(meta) = list.iter().find(|p| p.name == pkg_name.as_str()) else {
-                    return (false, format!("Pacote '{pkg_name}' nao encontrado. Rode `pkg search {pkg_name}`."));
-                };
+            for pkg_name in install_queue {
+                let Some(meta) = list.iter().find(|p| p.name == pkg_name) else { continue };
                 let url = format!("https://packages.termux.dev/apt/termux-main/{}", meta.filename);
-                let resp = match agent.get(&url).call() {
-                    Ok(r) => r,
-                    Err(e) => return (false, format!("Falha ao baixar {pkg_name}: {e}")),
-                };
+                let resp = match agent.get(&url).call() { Ok(r) => r, Err(e) => return (false, format!("Falha ao baixar {pkg_name}: {e}")) };
                 let mut deb_bytes = Vec::new();
-                if let Err(e) = resp
-                    .into_reader()
-                    .take(MAX_ARCHIVE_BYTES)
-                    .read_to_end(&mut deb_bytes)
-                {
+                if let Err(e) = resp.into_reader().take(MAX_ARCHIVE_BYTES).read_to_end(&mut deb_bytes) {
                     return (false, format!("Erro lendo .deb de {pkg_name}: {e}"));
                 }
-
-                // Verify SHA256 against Termux Packages index
                 let digest = hex::encode(Sha256::digest(&deb_bytes));
                 if !meta.sha256.is_empty() && digest != meta.sha256 {
-                    return (
-                        false,
-                        format!("SHA256 invalido para {pkg_name}! Download abortado por seguranca."),
-                    );
+                    return (false, format!("SHA256 invalido para {pkg_name}! Download abortado por seguranca."));
                 }
-
                 match unpack_deb_into_prefix(&deb_bytes, prefix) {
                     Ok((files, elf_bins)) => {
                         let count = files.len();
-                        status_map.insert(
-                            meta.name.clone(),
-                            json!({
-                                "version": meta.version,
-                                "files": files,
-                                "elfBins": elf_bins
-                            }),
-                        );
+                        status_map.insert(meta.name.clone(), json!({ "version": meta.version, "files": files, "elfBins": elf_bins }));
                         let _ = write_dpkg_status(prefix, &status_map);
-                        let mut line = format!(
-                            "Instalado: {} ({}) · {count} arquivo(s) em $PREFIX (SHA256 OK)",
-                            meta.name, meta.version
-                        );
-                        if elf_bins > 0 {
-                            line.push_str("\nNota Android W^X: binarios ELF nativos em $PREFIX/bin podem exigir execucao via app Termux externo devido a politica targetSdk 37; scripts e bibliotecas ficam acessiveis aqui.");
-                        }
-                        reports.push(line);
+                        reports.push(format!("Instalado: {} ({}) · {count} arquivo(s) em $PREFIX (SHA256 OK)", meta.name, meta.version));
                     }
                     Err(e) => return (false, e),
                 }
@@ -1767,7 +1765,7 @@ fn run_bootstrap_command(prefix: &Path, args: &[String]) -> (bool, String) {
 
     let profile_path = prefix.join("etc/profile");
     let profile_body = format!(
-        "export PREFIX=\"{p}\"\nexport TMPDIR=\"{p}/tmp\"\nexport SSL_CERT_FILE=\"{p}/etc/tls/cert.pem\"\nexport CURL_CA_BUNDLE=\"{p}/etc/tls/cert.pem\"\nexport PATH=\"{p}/bin:/system/bin:/system/xbin\"\nexport PS1='~ $ '\n",
+        "export PREFIX=\"{p}\"\nexport TMPDIR=\"{p}/tmp\"\nexport LD_LIBRARY_PATH=\"{p}/lib\"\nexport SSL_CERT_FILE=\"{p}/etc/tls/cert.pem\"\nexport CURL_CA_BUNDLE=\"{p}/etc/tls/cert.pem\"\nexport PATH=\"{p}/bin:/system/bin:/system/xbin\"\nexport PS1='~ $ '\n",
         p = prefix.to_string_lossy()
     );
     let _ = fs::write(&profile_path, profile_body);
@@ -1782,8 +1780,11 @@ fn run_bootstrap_command(prefix: &Path, args: &[String]) -> (bool, String) {
     ];
     for tool in tools {
         let bin_file = prefix.join("bin").join(tool);
-        let shim = format!("#!/system/bin/sh\n# Ferrox Rust built-in shim ({tool})\nexec printf ''\n");
-        let _ = fs::write(&bin_file, shim);
+        if force || !bin_file.exists() {
+            let shim = format!("#!/system/bin/sh\n# Ferrox Rust built-in shim ({tool})\nexec printf ''\n");
+            let _ = fs::write(&bin_file, shim);
+            let _ = fs::set_permissions(&bin_file, fs::Permissions::from_mode(0o755));
+        }
     }
 
     let mut report = vec![format!("Bootstrap $PREFIX ({arch}) estruturado em {}", prefix.display())];
@@ -1812,7 +1813,13 @@ fn run_bootstrap_command(prefix: &Path, args: &[String]) -> (bool, String) {
     }
 
     match termux_pkg_update(prefix) {
-        Ok(msg) => report.push(msg),
+        Ok(msg) => {
+            report.push(msg);
+            if !prefix.join("bin/zsh").exists() {
+                let (z_ok, z_msg) = run_pkg_command(prefix, &["install".to_string(), "zsh".to_string()]);
+                if z_ok { report.push(z_msg); } else { report.push(format!("Aviso zsh: {z_msg}")); }
+            }
+        }
         Err(e) => report.push(format!("Aviso pkg update: {e}")),
     }
 
@@ -2308,16 +2315,31 @@ fn execute_single(
                 .map(|(p, _)| p)
                 .unwrap_or_else(|_| root.to_path_buf());
             let raw_cmd = clean_tokens.join(" ");
-            let mut command = Command::new("/system/bin/sh");
+            let lower_cmd = raw_cmd.to_lowercase();
+            if lower_cmd.contains("rm -rf /") || lower_cmd == "rm -rf ." || lower_cmd == "rm -rf *" || lower_cmd == "rm -rf ~" {
+                return (false, "Comando bloqueado por seguranca para evitar apagamento total.".to_string(), cwd_rel.to_string());
+            }
+            let zsh_bin = prefix.join("bin/zsh");
+            let bash_bin = prefix.join("bin/bash");
+            let shell_path: PathBuf = if zsh_bin.exists() { zsh_bin } else if bash_bin.exists() { bash_bin } else { PathBuf::from("/system/bin/sh") };
+            let mut command = Command::new(&shell_path);
             command
                 .arg("-c")
                 .arg(&raw_cmd)
                 .current_dir(&work_dir)
                 .env("HOME", root)
+                .env("ZDOTDIR", root)
                 .env("PREFIX", prefix)
+                .env("TMPDIR", prefix.join("tmp"))
+                .env("LD_LIBRARY_PATH", format!("{}/lib", prefix.to_string_lossy()))
                 .env("PATH", format!("{}/bin:/system/bin:/system/xbin", prefix.to_string_lossy()));
+            let blocked_internal = [
+                "GEMINI_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY",
+                "GROQ_API_KEY", "CUSTOM_AI_API_KEY", "CUSTOM_AI_BASE_URL",
+                "OAUTH_GITHUB_ACCESS_TOKEN", "GOOGLE_WEB_CLIENT_ID", "GITHUB_OAUTH_CLIENT_ID",
+            ];
             for (k, v) in user_env {
-                if !k.contains("KEY") && !k.contains("TOKEN") && !k.contains("SECRET") {
+                if !blocked_internal.contains(&k.as_str()) {
                     command.env(k, v);
                 }
             }
@@ -2431,6 +2453,20 @@ fn run_command_chain(
 // Humanized Gemini API Error Interceptor
 // =========================================================================
 
+struct AiCallErr {
+    message: String,
+    fallback_needed: bool,
+}
+
+impl AiCallErr {
+    fn fatal(msg: impl Into<String>) -> Self {
+        Self { message: msg.into(), fallback_needed: false }
+    }
+    fn cascade(msg: impl Into<String>) -> Self {
+        Self { message: msg.into(), fallback_needed: true }
+    }
+}
+
 fn humanize_status_error(code: u16, raw_body: &str) -> String {
     let lower = raw_body.to_lowercase();
     if code == 401
@@ -2439,56 +2475,322 @@ fn humanize_status_error(code: u16, raw_body: &str) -> String {
         || lower.contains("api key not valid")
         || lower.contains("permission_denied")
     {
-        return "Chave da API do Gemini invalida ou sem permissao. Abra a engrenagem (Configuracoes -> Cofre) e verifique sua GEMINI_API_KEY.".to_string();
+        return "Chave da API invalida ou sem permissao. Abra a engrenagem (Configuracoes -> Provedores de IA).".to_string();
     }
     if lower.contains("token")
         && (lower.contains("exceed")
             || lower.contains("limit")
             || lower.contains("too long")
-            || lower.contains("max_tokens")
-            || lower.contains("maximum"))
-        || code == 413
+            || lower.contains("maximum context"))
     {
-        return "A conversa ou os arquivos anexados ultrapassaram o limite de tokens deste modelo. Abra uma nova conversa ou envie trechos menores.".to_string();
+        return "O contexto excedeu o limite de tokens. Inicie uma nova conversa (+ Novo App).".to_string();
     }
     if code == 429 || lower.contains("resource_exhausted") || lower.contains("quota") || lower.contains("rate limit") {
-        return "Limite de requisicoes ou cota gratuita atingida no momento. Aguarde alguns segundos ou troque para um modelo mais leve (ex.: Flash Lite) nas configuracoes.".to_string();
+        return "Cota ou limite da API atingido (429).".to_string();
     }
-    if code == 404 || lower.contains("not_found") || lower.contains("is not found") {
-        return "O modelo selecionado nao esta disponivel para sua chave agora. Escolha outro modelo na engrenagem (Configuracoes).".to_string();
+    if code == 404 || lower.contains("not_found") {
+        return "Modelo selecionado nao disponivel na API (404).".to_string();
     }
     if code == 400 {
         if lower.contains("paid") || lower.contains("billing") {
-            return "Este modelo exige uma chave Gemini vinculada a faturamento ativo. Selecione Flash Lite ou Helium nas configuracoes.".to_string();
+            return "Este modelo exige faturamento ativo na conta.".to_string();
         }
-        return "A requisicao foi recusada pela API (400). Tente iniciar uma nova conversa ou verificar o modelo selecionado.".to_string();
+        return "Requisicao recusada pela API (400).".to_string();
     }
     if code == 408 || code == 504 {
-        return "Tempo limite esgotado esperando resposta da API. Tente novamente com um pedido mais curto.".to_string();
+        return "Tempo limite esgotado esperando resposta da API.".to_string();
     }
     if matches!(code, 500 | 502 | 503) {
-        return "Os servidores do Gemini estao instaveis ou sobrecarregados agora. Tente novamente em instantes.".to_string();
+        return format!("Servidor da IA instavel ({code}).");
     }
-    format!("A API do Gemini retornou erro ({code}). Tente novamente em alguns segundos.")
+    format!("A API retornou erro ({code}).")
 }
 
 fn humanize_network_error(err: &ureq::Error) -> String {
     let msg = err.to_string().to_lowercase();
-    if msg.contains("timed out") || msg.contains("timeout") {
-        return "Tempo limite de conexao esgotado. Verifique sua internet ou tente um pedido menor.".to_string();
+    if msg.contains("dns") || msg.contains("resolve") || msg.contains("failed to lookup") {
+        return "Sem conexao com a internet ou falha de DNS.".to_string();
     }
-    if msg.contains("dns") || msg.contains("resolve") || msg.contains("failed to lookup") || msg.contains("connection refused") {
-        return "Sem conexao com a internet ou falha de DNS. Verifique seu Wi-Fi ou dados moveis.".to_string();
+    if msg.contains("timed out") || msg.contains("timeout") {
+        return "Tempo de conexao esgotado.".to_string();
     }
     if msg.contains("tls") || msg.contains("ssl") || msg.contains("certificate") {
-        return "Falha de seguranca TLS ao conectar no Google. Verifique a data/hora do aparelho.".to_string();
+        return "Falha TLS ao conectar na API. Verifique a data/hora do aparelho.".to_string();
     }
-    "Nao foi possivel conectar a API do Gemini. Verifique sua conexao e tente novamente.".to_string()
+    "Nao foi possivel conectar a API da IA.".to_string()
 }
 
 // =========================================================================
-// Gemini Interactions API + Rust Workspace & Shell Tools
+// Capa 2 & 3: MCP Client Universal (stdio + SSE/HTTP) + Cache de Capacidades
 // =========================================================================
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+struct McpServerDef {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default = "default_mcp_transport")]
+    transport: String,
+    #[serde(default)]
+    command: String,
+    #[serde(default)]
+    url: String,
+    #[serde(default = "default_true")]
+    enabled: bool,
+}
+
+fn default_mcp_transport() -> String { "stdio".to_string() }
+fn default_true() -> bool { true }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct McpToolDescriptor {
+    server_id: String,
+    server_name: String,
+    name: String,
+    description: String,
+    input_schema: Value,
+}
+
+fn load_mcp_servers(prefix: &Path) -> Vec<McpServerDef> {
+    let p = prefix.join("etc/ferrox_mcp.json");
+    if let Ok(raw) = fs::read_to_string(p) {
+        if let Ok(list) = serde_json::from_str::<Vec<McpServerDef>>(&raw) {
+            return list;
+        }
+    }
+    Vec::new()
+}
+
+fn load_model_native_tools_flag(prefix: &Path, provider: &str, model: &str) -> bool {
+    let p = prefix.join("tmp/ferrox_model_caps.json");
+    if let Ok(raw) = fs::read_to_string(p) {
+        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+            let key = format!("{provider}:{model}");
+            if let Some(flag) = v.get(&key).and_then(|x| x.as_bool()) {
+                return flag;
+            }
+        }
+    }
+    true
+}
+
+fn save_model_native_tools_flag(prefix: &Path, provider: &str, model: &str, supported: bool) {
+    let p = prefix.join("tmp/ferrox_model_caps.json");
+    if let Some(parent) = p.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let mut map: BTreeMap<String, bool> = fs::read_to_string(&p)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    map.insert(format!("{provider}:{model}"), supported);
+    if let Ok(txt) = serde_json::to_string_pretty(&map) {
+        let _ = fs::write(p, txt);
+    }
+}
+
+fn is_tools_400_error(code: u16, raw_body: &str) -> bool {
+    if code != 400 && code != 422 {
+        return false;
+    }
+    let l = raw_body.to_lowercase();
+    l.contains("tool")
+        || l.contains("function")
+        || l.contains("schema")
+        || l.contains("unsupported")
+        || l.contains("not support")
+        || l.contains("tool_choice")
+}
+
+fn extract_jsonrpc_from_sse(raw: &str, expected_id: u64) -> Option<Value> {
+    if let Ok(v) = serde_json::from_str::<Value>(raw) {
+        if v.get("id").and_then(|x| x.as_u64()) == Some(expected_id) || v.get("result").is_some() || v.get("error").is_some() {
+            return Some(v);
+        }
+    }
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(data) = trimmed.strip_prefix("data:") {
+            let clean = data.trim();
+            if let Ok(v) = serde_json::from_str::<Value>(clean) {
+                if v.get("id").and_then(|x| x.as_u64()) == Some(expected_id) || v.get("result").is_some() {
+                    return Some(v);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn mcp_stdio_exchange(prefix: &Path, command_str: &str, method: &str, params: Value) -> Result<Value, String> {
+    if command_str.trim().is_empty() {
+        return Err("Comando stdio vazio.".to_string());
+    }
+    let zsh_bin = prefix.join("bin/zsh");
+    let bash_bin = prefix.join("bin/bash");
+    let shell_path: PathBuf = if zsh_bin.exists() { zsh_bin } else if bash_bin.exists() { bash_bin } else { PathBuf::from("/system/bin/sh") };
+    let mut child = Command::new(&shell_path)
+        .arg("-c")
+        .arg(command_str)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .env("PREFIX", prefix)
+        .env("TMPDIR", prefix.join("tmp"))
+        .env("LD_LIBRARY_PATH", format!("{}/lib", prefix.to_string_lossy()))
+        .env("PATH", format!("{}/bin:/system/bin:/system/xbin", prefix.to_string_lossy()))
+        .spawn()
+        .map_err(|e| format!("Falha ao iniciar MCP stdio: {e}"))?;
+
+    let mut stdin = child.stdin.take().ok_or_else(|| "Stdin indisponivel".to_string())?;
+    let stdout = child.stdout.take().ok_or_else(|| "Stdout indisponivel".to_string())?;
+
+    let init_req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": { "name": "Ferrox", "version": "0.1.0" }
+        }
+    });
+    let notif = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+    let call_req = json!({ "jsonrpc": "2.0", "id": 2, "method": method, "params": params });
+
+    let _ = writeln!(stdin, "{}", init_req);
+    let _ = writeln!(stdin, "{}", notif);
+    let _ = writeln!(stdin, "{}", call_req);
+    let _ = stdin.flush();
+    drop(stdin);
+
+    let (tx, rx) = mpsc::channel::<Result<Value, String>>();
+    std::thread::spawn(move || {
+        let reader = BufReader::new(stdout);
+        for line in reader.lines().map_while(Result::ok) {
+            let trimmed = line.trim();
+            if trimmed.is_empty() { continue; }
+            if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+                if v.get("id").and_then(|x| x.as_u64()) == Some(2) {
+                    let _ = tx.send(Ok(v));
+                    return;
+                }
+            }
+        }
+        let _ = tx.send(Err("Servidor MCP stdio encerrou sem responder.".to_string()));
+    });
+
+    let res = match rx.recv_timeout(Duration::from_secs(7)) {
+        Ok(r) => r,
+        Err(_) => Err("Timeout aguardando resposta MCP stdio (7s).".to_string()),
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    let resp = res?;
+    if let Some(err) = resp.get("error") {
+        return Err(format!("Erro MCP: {}", err));
+    }
+    Ok(resp.get("result").cloned().unwrap_or_else(|| json!({})))
+}
+
+fn mcp_http_sse_exchange(url: &str, method: &str, params: Value) -> Result<Value, String> {
+    if url.trim().is_empty() {
+        return Err("URL MCP SSE/HTTP vazia.".to_string());
+    }
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(8))
+        .timeout_read(Duration::from_secs(12))
+        .build();
+    let req_body = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": method,
+        "params": params
+    });
+    let resp = agent
+        .post(url.trim())
+        .set("Content-Type", "application/json")
+        .set("Accept", "application/json, text/event-stream")
+        .send_json(req_body)
+        .map_err(|e| format!("Falha MCP SSE/HTTP: {e}"))?;
+    let mut raw = String::new();
+    resp.into_reader()
+        .take(512 * 1024)
+        .read_to_string(&mut raw)
+        .map_err(|e| format!("Erro lendo resposta MCP: {e}"))?;
+    let parsed = extract_jsonrpc_from_sse(&raw, 2)
+        .ok_or_else(|| "Resposta MCP SSE/HTTP fora do formato JSON-RPC 2.0.".to_string())?;
+    if let Some(err) = parsed.get("error") {
+        return Err(format!("Erro MCP: {err}"));
+    }
+    Ok(parsed.get("result").cloned().unwrap_or_else(|| json!({})))
+}
+
+fn mcp_list_server_tools(prefix: &Path, srv: &McpServerDef) -> Result<Vec<McpToolDescriptor>, String> {
+    let result = if srv.transport == "stdio" {
+        mcp_stdio_exchange(prefix, &srv.command, "tools/list", json!({}))?
+    } else {
+        mcp_http_sse_exchange(&srv.url, "tools/list", json!({}))?
+    };
+    let tools = result.get("tools").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+    let mut out = Vec::new();
+    for t in tools {
+        let name = t.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        if name.is_empty() { continue; }
+        let desc = t.get("description").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let schema = t.get("inputSchema").cloned().unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+        out.push(McpToolDescriptor {
+            server_id: srv.id.clone(),
+            server_name: srv.name.clone(),
+            name,
+            description: desc,
+            input_schema: schema,
+        });
+    }
+    Ok(out)
+}
+
+fn mcp_discover_all(prefix: &Path) -> Vec<McpToolDescriptor> {
+    let servers = load_mcp_servers(prefix);
+    let mut all = Vec::new();
+    for srv in servers.into_iter().filter(|s| s.enabled) {
+        if let Ok(tools) = mcp_list_server_tools(prefix, &srv) {
+            all.extend(tools);
+        }
+    }
+    let cache_p = prefix.join("tmp/ferrox_mcp_cache.json");
+    if let Ok(txt) = serde_json::to_string(&all) {
+        let _ = fs::write(cache_p, txt);
+    }
+    all
+}
+
+fn mcp_load_cached_or_discover(prefix: &Path) -> Vec<McpToolDescriptor> {
+    let cache_p = prefix.join("tmp/ferrox_mcp_cache.json");
+    if let Ok(txt) = fs::read_to_string(&cache_p) {
+        if let Ok(list) = serde_json::from_str::<Vec<McpToolDescriptor>>(&txt) {
+            if !list.is_empty() {
+                return list;
+            }
+        }
+    }
+    mcp_discover_all(prefix)
+}
+
+fn mcp_call_tool(prefix: &Path, server_id: &str, tool_name: &str, arguments: &Value) -> Result<Value, String> {
+    let servers = load_mcp_servers(prefix);
+    let srv = servers
+        .into_iter()
+        .find(|s| s.enabled && (s.id == server_id || s.name.eq_ignore_ascii_case(server_id)))
+        .ok_or_else(|| format!("Servidor MCP '{server_id}' nao encontrado ou desativado."))?;
+    let params = json!({ "name": tool_name, "arguments": arguments });
+    if srv.transport == "stdio" {
+        mcp_stdio_exchange(prefix, &srv.command, "tools/call", params)
+    } else {
+        mcp_http_sse_exchange(&srv.url, "tools/call", params)
+    }
+}
 
 fn workspace_tools() -> Value {
     json!([
@@ -2543,115 +2845,63 @@ fn workspace_tools() -> Value {
         {
             "type": "function",
             "name": "run_command",
-            "description": "Executa comando no terminal do app (sh em $HOME/$PREFIX + git + pkg/apt/tar/zip/unzip).",
+            "description": "Executa comando no terminal do app (zsh/sh em $HOME/$PREFIX + git + pkg/apt/tar/zip/unzip).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "command": { "type": "string", "description": "Comando shell a executar" },
-                    "summary": { "type": "string", "description": "Resumo curto e claro em portugues explicando o que este comando faz." }
+                    "summary": { "type": "string", "description": "Resumo curto em portugues do que este comando faz." }
                 },
                 "required": ["command", "summary"]
+            }
+        },
+        {
+            "type": "function",
+            "name": "buscar_ferramentas",
+            "description": "Busca ferramentas locais e de servidores MCP conectados sob demanda por palavra-chave.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Objetivo ou nome da ferramenta (vazio lista todas)" }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "name": "executar_mcp",
+            "description": "Executa uma ferramenta de servidor MCP descoberta por `buscar_ferramentas`.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "server": { "type": "string", "description": "ID ou nome do servidor MCP" },
+                    "tool": { "type": "string", "description": "Nome da ferramenta MCP" },
+                    "arguments": { "type": "object", "description": "Argumentos JSON da ferramenta" }
+                },
+                "required": ["server", "tool"]
             }
         }
     ])
 }
 
-struct JniBridge<'a, 'local> {
-    env: &'a mut JNIEnv<'local>,
-    obj: &'a JObject<'local>,
+fn build_combined_tools(discovered_mcp: &[McpToolDescriptor]) -> Value {
+    let mut arr = workspace_tools().as_array().cloned().unwrap_or_default();
+    for t in discovered_mcp.iter().take(12) {
+        let alias = format!("mcp__{}__{}", t.server_id, t.name);
+        arr.push(json!({
+            "type": "function",
+            "name": alias,
+            "description": format!("[MCP: {}] {}", t.server_name, t.description),
+            "parameters": t.input_schema
+        }));
+    }
+    Value::Array(arr)
 }
 
-impl<'a, 'local> JniBridge<'a, 'local> {
-    fn emit_progress(&mut self, stage: &str, detail: &str) {
-        if self.obj.is_null() {
-            return;
-        }
-        let Ok(s1) = self.env.new_string(stage) else { return };
-        let Ok(s2) = self.env.new_string(detail) else { return };
-        let o1 = JObject::from(s1);
-        let o2 = JObject::from(s2);
-        let _ = self.env.call_method(
-            self.obj,
-            "onProgress",
-            "(Ljava/lang/String;Ljava/lang/String;)V",
-            &[JValue::Object(&o1), JValue::Object(&o2)],
-        );
-        if self.env.exception_check().unwrap_or(false) {
-            let _ = self.env.exception_clear();
-        }
-        let _ = self.env.delete_local_ref(o1);
-        let _ = self.env.delete_local_ref(o2);
-    }
-
-    fn confirm_command(&mut self, command: &str, summary: &str) -> Value {
-        if self.obj.is_null() {
-            return json!({ "approved": false, "user_feedback": "Bridge JNI indisponivel." });
-        }
-        let Ok(s1) = self.env.new_string(command) else {
-            return json!({ "approved": false, "user_feedback": "Falha alocando comando." });
-        };
-        let Ok(s2) = self.env.new_string(summary) else {
-            return json!({ "approved": false, "user_feedback": "Falha alocando resumo." });
-        };
-        let o1 = JObject::from(s1);
-        let o2 = JObject::from(s2);
-        let res = self.env.call_method(
-            self.obj,
-            "confirmCommand",
-            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-            &[JValue::Object(&o1), JValue::Object(&o2)],
-        );
-        if self.env.exception_check().unwrap_or(false) {
-            let _ = self.env.exception_clear();
-            let _ = self.env.delete_local_ref(o1);
-            let _ = self.env.delete_local_ref(o2);
-            return json!({ "approved": false, "user_feedback": "Excecao JNI na confirmacao." });
-        }
-        let _ = self.env.delete_local_ref(o1);
-        let _ = self.env.delete_local_ref(o2);
-        match res.and_then(|v| v.l()) {
-            Ok(ret_obj) if !ret_obj.is_null() => {
-                let jstr = JString::from(ret_obj);
-                let out: String = self.env.get_string(&jstr).map(|s| s.into()).unwrap_or_default();
-                let _ = self.env.delete_local_ref(JObject::from(jstr));
-                serde_json::from_str(&out).unwrap_or_else(|_| json!({ "approved": false }))
-            }
-            _ => json!({ "approved": false }),
-        }
-    }
-
-    fn call_saf_tool(&mut self, tool: &str, args_json: &str) -> Option<String> {
-        if self.obj.is_null() {
-            return None;
-        }
-        let s1 = self.env.new_string(tool).ok()?;
-        let s2 = self.env.new_string(args_json).ok()?;
-        let o1 = JObject::from(s1);
-        let o2 = JObject::from(s2);
-        let res = self.env.call_method(
-            self.obj,
-            "handleSafTool",
-            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-            &[JValue::Object(&o1), JValue::Object(&o2)],
-        );
-        if self.env.exception_check().unwrap_or(false) {
-            let _ = self.env.exception_clear();
-            let _ = self.env.delete_local_ref(o1);
-            let _ = self.env.delete_local_ref(o2);
-            return None;
-        }
-        let _ = self.env.delete_local_ref(o1);
-        let _ = self.env.delete_local_ref(o2);
-        match res.and_then(|v| v.l()) {
-            Ok(ret_obj) if !ret_obj.is_null() => {
-                let jstr = JString::from(ret_obj);
-                let out = self.env.get_string(&jstr).ok().map(|s| s.into());
-                let _ = self.env.delete_local_ref(JObject::from(jstr));
-                out
-            }
-            _ => None,
-        }
-    }
+fn is_known_tool(name: &str, discovered_mcp: &[McpToolDescriptor]) -> bool {
+    matches!(
+        name,
+        "list_files" | "read_file" | "write_file" | "search_files" | "run_command" | "buscar_ferramentas" | "executar_mcp"
+    ) || name.starts_with("mcp__") || discovered_mcp.iter().any(|t| t.name == name)
 }
 
 fn exec_ai_tool(
@@ -2665,6 +2915,7 @@ fn exec_ai_tool(
     tool_actions: &mut Vec<String>,
     trace_log: &mut Vec<String>,
     preview_html: &mut Option<String>,
+    discovered_mcp: &mut Vec<McpToolDescriptor>,
 ) -> String {
     match name {
         "list_files" => {
@@ -2776,47 +3027,164 @@ fn exec_ai_tool(
         }
         "run_command" => {
             let cmd = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
-            let summary = args
-                .get("summary")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Executar comando no terminal do projeto.");
+            let summary = args.get("summary").and_then(|v| v.as_str()).unwrap_or("Executar comando no terminal.");
             bridge.emit_progress("confirm", &format!("Aguardando confirmacao: {cmd}"));
             let decision = bridge.confirm_command(cmd, summary);
             let approved = decision.get("approved").and_then(|v| v.as_bool()).unwrap_or(false);
             if !approved {
-                let feedback = decision
-                    .get("user_feedback")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("Comando recusado pelo usuario.");
+                let feedback = decision.get("user_feedback").and_then(|v| v.as_str()).unwrap_or("Comando recusado pelo usuario.");
                 trace_log.push(format!("Comando recusado: {cmd} -> {feedback}"));
                 tool_actions.push(format!("run_command(recusado: {cmd})"));
                 return json!({
                     "ok": false,
                     "approved": false,
                     "user_feedback": feedback,
-                    "instruction": "O usuario recusou ou enviou uma instrucao alternativa no lugar deste comando. Nao tente rodar o mesmo comando; siga o que o usuario pediu."
-                })
-                .to_string();
+                    "instruction": "O usuario recusou ou enviou alternativa. Siga o que o usuario pediu."
+                }).to_string();
             }
-            let short = if cmd.chars().count() > 48 {
-                format!("{}...", cmd.chars().take(48).collect::<String>())
-            } else {
-                cmd.to_string()
-            };
+            let short = if cmd.chars().count() > 48 { format!("{}...", cmd.chars().take(48).collect::<String>()) } else { cmd.to_string() };
             let msg = format!("Executando comando: {short}");
             bridge.emit_progress("tool", &msg);
             trace_log.push(msg);
             tool_actions.push(format!("run_command({cmd})"));
-            let (ok, out, _) = run_command_chain(
-                &root.to_string_lossy(),
-                &prefix.to_string_lossy(),
-                "",
-                cmd,
-                env_json,
-            );
+            let (ok, out, _) = run_command_chain(&root.to_string_lossy(), &prefix.to_string_lossy(), "", cmd, env_json);
             json!({ "ok": ok, "output": out }).to_string()
         }
-        _ => json!({ "error": format!("Ferramenta desconhecida: {name}") }).to_string(),
+        "buscar_ferramentas" => {
+            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
+            bridge.emit_progress("tool", "Buscando ferramentas locais e MCP...");
+            tool_actions.push(format!("buscar_ferramentas({query})"));
+            let mcp_all = mcp_discover_all(prefix);
+            let mut results = Vec::new();
+            let locals = workspace_tools().as_array().cloned().unwrap_or_default();
+            for lt in locals {
+                let n = lt.get("name").and_then(|x| x.as_str()).unwrap_or("");
+                let d = lt.get("description").and_then(|x| x.as_str()).unwrap_or("");
+                if query.is_empty() || n.to_lowercase().contains(&query) || d.to_lowercase().contains(&query) {
+                    results.push(json!({ "source": "local", "name": n, "description": d, "parameters": lt["parameters"] }));
+                }
+            }
+            for mt in &mcp_all {
+                let hay = format!("{} {} {}", mt.server_name, mt.name, mt.description).to_lowercase();
+                if query.is_empty() || query.split_whitespace().any(|tok| hay.contains(tok)) {
+                    if !discovered_mcp.iter().any(|x| x.server_id == mt.server_id && x.name == mt.name) {
+                        discovered_mcp.push(mt.clone());
+                    }
+                    results.push(json!({
+                        "source": "mcp",
+                        "server": mt.server_id,
+                        "serverName": mt.server_name,
+                        "tool": mt.name,
+                        "alias": format!("mcp__{}__{}", mt.server_id, mt.name),
+                        "description": mt.description,
+                        "inputSchema": mt.input_schema
+                    }));
+                }
+            }
+            json!({ "matches": results, "mcpCount": mcp_all.len() }).to_string()
+        }
+        "executar_mcp" => {
+            let srv = args.get("server").and_then(|v| v.as_str()).unwrap_or("");
+            let tool = args.get("tool").and_then(|v| v.as_str()).unwrap_or("");
+            let call_args = args.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let msg = format!("MCP [{srv}] -> {tool}");
+            bridge.emit_progress("tool", &msg);
+            trace_log.push(msg);
+            tool_actions.push(format!("mcp:{srv}.{tool}"));
+            match mcp_call_tool(prefix, srv, tool, &call_args) {
+                Ok(v) => json!({ "ok": true, "result": v }).to_string(),
+                Err(e) => json!({ "ok": false, "error": e }).to_string(),
+            }
+        }
+        _ => {
+            if let Some(rest) = name.strip_prefix("mcp__") {
+                if let Some((srv_id, tool_name)) = rest.split_once("__") {
+                    let msg = format!("MCP [{srv_id}] -> {tool_name}");
+                    bridge.emit_progress("tool", &msg);
+                    trace_log.push(msg);
+                    tool_actions.push(format!("mcp:{srv_id}.{tool_name}"));
+                    return match mcp_call_tool(prefix, srv_id, tool_name, args) {
+                        Ok(v) => json!({ "ok": true, "result": v }).to_string(),
+                        Err(e) => json!({ "ok": false, "error": e }).to_string(),
+                    };
+                }
+            }
+            if let Some(found) = discovered_mcp.iter().find(|t| t.name == name).cloned() {
+                let msg = format!("MCP [{}] -> {}", found.server_id, found.name);
+                bridge.emit_progress("tool", &msg);
+                trace_log.push(msg);
+                tool_actions.push(format!("mcp:{}.{}", found.server_id, found.name));
+                return match mcp_call_tool(prefix, &found.server_id, &found.name, args) {
+                    Ok(v) => json!({ "ok": true, "result": v }).to_string(),
+                    Err(e) => json!({ "ok": false, "error": e }).to_string(),
+                };
+            }
+            json!({ "error": format!("Ferramenta desconhecida: {name}") }).to_string()
+        }
+    }
+}
+
+// =========================================================================
+// Capa 3: Analisador de Tags <tool>...</tool> & Auto-Correcao (Modo Texto)
+// =========================================================================
+
+fn build_tag_mode_system(base_sys: &str, discovered_mcp: &[McpToolDescriptor]) -> String {
+    let mut s = String::from(base_sys);
+    s.push_str(
+        "\n\nMODO FERRAMENTAS POR TAGS (ativo para este modelo):\n\
+Quando precisar executar qualquer ferramenta local ou MCP, responda usando EXATAMENTE:\n\
+<tool>{\"name\":\"nome_da_ferramenta\",\"arguments\":{...}}</tool>\n\
+Ferramentas: list_files, read_file, write_file, search_files, run_command, buscar_ferramentas, executar_mcp."
+    );
+    if !discovered_mcp.is_empty() {
+        s.push_str("\nFerramentas MCP em cache:");
+        for t in discovered_mcp.iter().take(12) {
+            s.push_str(&format!("\n- mcp__{}__{}: {}", t.server_id, t.name, t.description));
+        }
+    }
+    s.push_str("\nAguarde <tool_result> antes de continuar. Na resposta final ao usuario, NAO use tags <tool>.");
+    s
+}
+
+enum ParsedTags {
+    None,
+    Calls(Vec<(String, Value)>),
+    Invalid(String),
+}
+
+fn parse_tool_tags(text: &str, discovered_mcp: &[McpToolDescriptor]) -> ParsedTags {
+    let mut idx = 0usize;
+    let mut calls = Vec::new();
+    while let Some(start_rel) = text[idx..].find("<tool>") {
+        let content_start = idx + start_rel + "<tool>".len();
+        let Some(end_rel) = text[content_start..].find("</tool>") else {
+            return ParsedTags::Invalid("Tag <tool> aberta sem fechamento </tool>.".to_string());
+        };
+        let mut inner = text[content_start..content_start + end_rel].trim().to_string();
+        if inner.starts_with("```") {
+            inner = inner
+                .trim_start_matches("```json")
+                .trim_start_matches("```")
+                .trim_end_matches("```")
+                .trim()
+                .to_string();
+        }
+        let parsed: Value = match serde_json::from_str(&inner) {
+            Ok(v) => v,
+            Err(_) => return ParsedTags::Invalid("JSON invalido dentro de <tool>...</tool>.".to_string()),
+        };
+        let name = parsed.get("name").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+        if name.is_empty() || !is_known_tool(&name, discovered_mcp) {
+            return ParsedTags::Invalid(format!("Ferramenta desconhecida ou ausente: '{name}'."));
+        }
+        let args = parsed.get("arguments").cloned().unwrap_or_else(|| json!({}));
+        calls.push((name, args));
+        idx = content_start + end_rel + "</tool>".len();
+    }
+    if calls.is_empty() {
+        ParsedTags::None
+    } else {
+        ParsedTags::Calls(calls)
     }
 }
 
@@ -2829,17 +3197,14 @@ fn call_gemini_with_tools(
     prefix_dir: &str,
     env_json: &str,
     bridge: &mut JniBridge,
-) -> Result<Value, String> {
+) -> Result<Value, AiCallErr> {
     if api_key.trim().is_empty() {
-        return Err("Nenhuma GEMINI_API_KEY configurada. Abra a engrenagem (Configuracoes -> Cofre) para adicionar sua chave.".to_string());
+        return Err(AiCallErr::cascade("Chave GEMINI_API_KEY ausente."));
     }
-
     let saf_mode = workspace_dir.starts_with("saf://");
     let root = Path::new(workspace_dir);
     let prefix = Path::new(prefix_dir);
-    if !saf_mode {
-        let _ = fs::create_dir_all(root);
-    }
+    if !saf_mode { let _ = fs::create_dir_all(root); }
     let _ = fs::create_dir_all(prefix);
 
     let parsed: Value = serde_json::from_str(history_json).unwrap_or_else(|_| json!([]));
@@ -2856,12 +3221,10 @@ fn call_gemini_with_tools(
         }
     }
 
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(20))
-        .timeout_read(Duration::from_secs(90))
-        .build();
-
-    let tools = workspace_tools();
+    let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(20)).timeout_read(Duration::from_secs(90)).build();
+    let mut discovered_mcp = mcp_load_cached_or_discover(prefix);
+    let mut use_text_tags = !load_model_native_tools_flag(prefix, "gemini", model);
+    let mut syntax_failures = 0usize;
     let mut tool_actions = Vec::new();
     let mut trace_log = Vec::new();
     let mut preview_html: Option<String> = None;
@@ -2870,19 +3233,26 @@ fn call_gemini_with_tools(
         let think_msg = if round == 0 {
             format!("Pensando com {model}...")
         } else {
-            format!("Analisando resultado e continuando ({model} · etapa {})...", round + 1)
+            format!("Continuando ({model} · etapa {})...", round + 1)
         };
         bridge.emit_progress("thinking", &think_msg);
         trace_log.push(think_msg);
 
+        let sys_final = if use_text_tags {
+            build_tag_mode_system(system_instruction, &discovered_mcp)
+        } else {
+            system_instruction.to_string()
+        };
         let mut body = json!({
             "model": model,
             "input": input_steps,
-            "tools": tools,
             "store": false
         });
-        if !system_instruction.trim().is_empty() {
-            body["system_instruction"] = json!(system_instruction);
+        if !use_text_tags {
+            body["tools"] = build_combined_tools(&discovered_mcp);
+        }
+        if !sys_final.trim().is_empty() {
+            body["system_instruction"] = json!(sys_final);
         }
 
         let resp = agent
@@ -2892,100 +3262,101 @@ fn call_gemini_with_tools(
             .send_json(body);
 
         let v: Value = match resp {
-            Ok(r) => r
-                .into_json()
-                .map_err(|_| "A resposta da API veio incompleta. Tente novamente.".to_string())?,
+            Ok(r) => r.into_json().map_err(|_| AiCallErr::cascade("Resposta incompleta da API Gemini."))?,
             Err(ureq::Error::Status(code, r)) => {
                 let raw = r.into_string().unwrap_or_default();
-                return Err(humanize_status_error(code, &raw));
+                if !use_text_tags && is_tools_400_error(code, &raw) {
+                    save_model_native_tools_flag(prefix, "gemini", model, false);
+                    use_text_tags = true;
+                    trace_log.push(format!("{model}: erro {code} em ferramentas nativas -> alternado para tags <tool>"));
+                    continue;
+                }
+                return Err(AiCallErr::cascade(humanize_status_error(code, &raw)));
             }
-            Err(err) => return Err(humanize_network_error(&err)),
+            Err(err) => return Err(AiCallErr::cascade(humanize_network_error(&err))),
         };
 
-        let status = v.get("status").and_then(|s| s.as_str()).unwrap_or("");
-        if status == "failed" {
-            let reason = v
-                .get("error")
-                .and_then(|e| e.get("message"))
-                .and_then(|m| m.as_str())
-                .unwrap_or("Execucao interrompida.");
-            return Err(humanize_status_error(400, reason));
+        if v.get("status").and_then(|s| s.as_str()).unwrap_or("") == "failed" {
+            let reason = v.get("error").and_then(|e| e.get("message")).and_then(|m| m.as_str()).unwrap_or("Execucao interrompida.");
+            return Err(AiCallErr::cascade(humanize_status_error(400, reason)));
         }
 
-        let steps = v.get("steps").and_then(|s| s.as_array()).cloned().unwrap_or_default();
-        let has_calls = steps
-            .iter()
-            .any(|s| s.get("type").and_then(|t| t.as_str()) == Some("function_call"));
+        let outputs = v.get("outputs").and_then(|o| o.as_array()).cloned().unwrap_or_default();
         let mut function_calls = Vec::new();
-        for step in &steps {
-            let st_type = step.get("type").and_then(|t| t.as_str()).unwrap_or("");
-            if st_type == "function_call" {
-                function_calls.push(step.clone());
-            } else if st_type == "thought" || (st_type == "model_output" && has_calls) {
-                if let Some(parts) = step.get("content").and_then(|x| x.as_array()) {
-                    for p in parts {
-                        if let Some(t) = p.get("text").and_then(|x| x.as_str()) {
-                            let clean = t.trim();
-                            if !clean.is_empty() {
-                                let preview_t = clean.chars().take(140).collect::<String>();
-                                bridge.emit_progress("thought", &preview_t);
-                                trace_log.push(format!("Raciocinio: {preview_t}"));
-                            }
-                        }
+        let mut text_parts = Vec::new();
+        let mut steps = Vec::new();
+        for item in outputs {
+            let kind = item.get("type").and_then(|t| t.as_str()).unwrap_or("");
+            if kind == "function_call" {
+                function_calls.push(item.clone());
+                steps.push(item);
+            } else if kind == "text" {
+                if let Some(t) = item.get("text").and_then(|x| x.as_str()) {
+                    text_parts.push(t.to_string());
+                }
+            } else if !kind.is_empty() {
+                steps.push(item);
+            }
+        }
+        let out_text = text_parts.join("\n").trim().to_string();
+
+        if use_text_tags {
+            match parse_tool_tags(&out_text, &discovered_mcp) {
+                ParsedTags::None => {
+                    bridge.emit_progress("done", "Finalizando resposta...");
+                    return Ok(json!({
+                        "ok": true,
+                        "output": if out_text.is_empty() { "Acao concluida.".to_string() } else { out_text },
+                        "toolActions": tool_actions,
+                        "traceLog": trace_log,
+                        "previewHtml": preview_html
+                    }));
+                }
+                ParsedTags::Invalid(why) => {
+                    syntax_failures += 1;
+                    trace_log.push(format!("Auto-correcao de tag ({syntax_failures}/2): {why}"));
+                    if syntax_failures > 2 {
+                        return Err(AiCallErr::cascade("Modelo falhou 2x no formato <tool>. Acionando fallback."));
                     }
+                    input_steps.push(json!({ "type": "model_output", "content": [{ "type": "text", "text": out_text }] }));
+                    input_steps.push(json!({
+                        "type": "user_input",
+                        "content": [{ "type": "text", "text": format!("Formato invalido ({why}). Tente novamente usando JSON valido em <tool>{{\"name\":\"...\",\"arguments\":{{...}}}}</tool>.") }]
+                    }));
+                    continue;
+                }
+                ParsedTags::Calls(calls) => {
+                    syntax_failures = 0;
+                    input_steps.push(json!({ "type": "model_output", "content": [{ "type": "text", "text": out_text }] }));
+                    let mut result_buf = String::new();
+                    for (tname, targs) in calls {
+                        let res = exec_ai_tool(root, prefix, saf_mode, bridge, &tname, &targs, env_json, &mut tool_actions, &mut trace_log, &mut preview_html, &mut discovered_mcp);
+                        result_buf.push_str(&format!("<tool_result name=\"{tname}\">{res}</tool_result>\n"));
+                    }
+                    input_steps.push(json!({ "type": "user_input", "content": [{ "type": "text", "text": result_buf }] }));
+                    continue;
                 }
             }
         }
 
         if function_calls.is_empty() {
             bridge.emit_progress("done", "Finalizando resposta...");
-            let mut text = v
-                .get("output_text")
-                .and_then(|x| x.as_str())
-                .unwrap_or("")
-                .to_string();
-            if text.is_empty() {
-                for step in &steps {
-                    if step.get("type").and_then(|x| x.as_str()) != Some("model_output") {
-                        continue;
-                    }
-                    if let Some(parts) = step.get("content").and_then(|x| x.as_array()) {
-                        for p in parts {
-                            if p.get("type").and_then(|x| x.as_str()) == Some("text") {
-                                if let Some(t) = p.get("text").and_then(|x| x.as_str()) {
-                                    text.push_str(t);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
             return Ok(json!({
                 "ok": true,
-                "output": if text.is_empty() { "Acao concluida.".to_string() } else { text },
+                "output": if out_text.is_empty() { "Acao concluida.".to_string() } else { out_text },
                 "toolActions": tool_actions,
                 "traceLog": trace_log,
                 "previewHtml": preview_html
             }));
         }
 
+        syntax_failures = 0;
         input_steps.extend(steps);
         for call in function_calls {
             let call_id = call.get("id").and_then(|x| x.as_str()).unwrap_or("");
             let name = call.get("name").and_then(|x| x.as_str()).unwrap_or("");
             let args = call.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            let result = exec_ai_tool(
-                root,
-                prefix,
-                saf_mode,
-                bridge,
-                name,
-                &args,
-                env_json,
-                &mut tool_actions,
-                &mut trace_log,
-                &mut preview_html,
-            );
+            let result = exec_ai_tool(root, prefix, saf_mode, bridge, name, &args, env_json, &mut tool_actions, &mut trace_log, &mut preview_html, &mut discovered_mcp);
             input_steps.push(json!({
                 "type": "function_result",
                 "call_id": call_id,
@@ -2994,44 +3365,34 @@ fn call_gemini_with_tools(
             }));
         }
     }
-
-    Err("A IA precisou de muitas etapas seguidas nesta resposta. Divida a tarefa em passos menores.".to_string())
+    Err(AiCallErr::cascade("Muitas etapas seguidas neste modelo."))
 }
 
-
-fn openai_format_tools() -> Value {
-    let raw = workspace_tools();
+fn openai_format_tools(discovered_mcp: &[McpToolDescriptor]) -> Value {
+    let raw = build_combined_tools(discovered_mcp);
     let arr = raw.as_array().cloned().unwrap_or_default();
-    let mapped: Vec<Value> = arr
-        .into_iter()
-        .map(|t| {
-            json!({
-                "type": "function",
-                "function": {
-                    "name": t["name"],
-                    "description": t["description"],
-                    "parameters": t["parameters"]
-                }
-            })
-        })
-        .collect();
-    Value::Array(mapped)
-}
-
-fn anthropic_format_tools() -> Value {
-    let raw = workspace_tools();
-    let arr = raw.as_array().cloned().unwrap_or_default();
-    let mapped: Vec<Value> = arr
-        .into_iter()
-        .map(|t| {
-            json!({
+    Value::Array(arr.into_iter().map(|t| {
+        json!({
+            "type": "function",
+            "function": {
                 "name": t["name"],
                 "description": t["description"],
-                "input_schema": t["parameters"]
-            })
+                "parameters": t["parameters"]
+            }
         })
-        .collect();
-    Value::Array(mapped)
+    }).collect())
+}
+
+fn anthropic_format_tools(discovered_mcp: &[McpToolDescriptor]) -> Value {
+    let raw = build_combined_tools(discovered_mcp);
+    let arr = raw.as_array().cloned().unwrap_or_default();
+    Value::Array(arr.into_iter().map(|t| {
+        json!({
+            "name": t["name"],
+            "description": t["description"],
+            "input_schema": t["parameters"]
+        })
+    }).collect())
 }
 
 fn call_openai_compat_with_tools(
@@ -3045,39 +3406,33 @@ fn call_openai_compat_with_tools(
     prefix_dir: &str,
     env_json: &str,
     bridge: &mut JniBridge,
-) -> Result<Value, String> {
+) -> Result<Value, AiCallErr> {
     if provider != "custom" && api_key.trim().is_empty() {
-        return Err(format!("Chave de API ausente para '{provider}'. Configure em Configuracoes -> Contas & Provedores."));
+        return Err(AiCallErr::cascade(format!("Chave de API ausente para '{provider}'.")));
     }
-
     let saf_mode = workspace_dir.starts_with("saf://");
     let root = Path::new(workspace_dir);
     let prefix = Path::new(prefix_dir);
-    if !saf_mode {
-        let _ = fs::create_dir_all(root);
-    }
+    if !saf_mode { let _ = fs::create_dir_all(root); }
     let _ = fs::create_dir_all(prefix);
 
-    let mut messages: Vec<Value> = Vec::new();
-    if !system_instruction.trim().is_empty() {
-        messages.push(json!({ "role": "system", "content": system_instruction }));
-    }
+    let mut base_messages: Vec<Value> = Vec::new();
     let parsed: Value = serde_json::from_str(history_json).unwrap_or_else(|_| json!([]));
     if let Some(arr) = parsed.as_array() {
         for m in arr {
             let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("user");
             let text = m.get("text").and_then(|v| v.as_str()).unwrap_or("");
             let mapped_role = if role == "model" || role == "assistant" { "assistant" } else { "user" };
-            messages.push(json!({ "role": mapped_role, "content": text }));
+            base_messages.push(json!({ "role": mapped_role, "content": text }));
         }
     }
 
     let endpoint = format!("{}/chat/completions", base_url.trim_end_matches('/'));
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(20))
-        .timeout_read(Duration::from_secs(90))
-        .build();
-    let tools = openai_format_tools();
+    let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(20)).timeout_read(Duration::from_secs(90)).build();
+    let mut discovered_mcp = mcp_load_cached_or_discover(prefix);
+    let mut use_text_tags = !load_model_native_tools_flag(prefix, provider, model);
+    let mut messages = base_messages.clone();
+    let mut syntax_failures = 0usize;
     let mut tool_actions = Vec::new();
     let mut trace_log = Vec::new();
     let mut preview_html: Option<String> = None;
@@ -3091,60 +3446,93 @@ fn call_openai_compat_with_tools(
         bridge.emit_progress("thinking", &think_msg);
         trace_log.push(think_msg);
 
-        let body = json!({
-            "model": model,
-            "messages": messages,
-            "tools": tools,
-            "tool_choice": "auto"
-        });
+        let sys_final = if use_text_tags {
+            build_tag_mode_system(system_instruction, &discovered_mcp)
+        } else {
+            system_instruction.to_string()
+        };
+        let mut req_msgs = Vec::new();
+        if !sys_final.trim().is_empty() {
+            req_msgs.push(json!({ "role": "system", "content": sys_final }));
+        }
+        req_msgs.extend(messages.clone());
 
-        let mut req = agent
-            .post(&endpoint)
-            .set("Content-Type", "application/json");
+        let mut body = json!({ "model": model, "messages": req_msgs });
+        if !use_text_tags {
+            body["tools"] = openai_format_tools(&discovered_mcp);
+            body["tool_choice"] = json!("auto");
+        }
+        let mut req = agent.post(&endpoint).set("Content-Type", "application/json");
         if !api_key.trim().is_empty() {
             req = req.set("Authorization", &format!("Bearer {}", api_key.trim()));
         }
         if provider == "openrouter" {
-            req = req
-                .set("HTTP-Referer", "https://github.com/inrryoff/GemAi-Studio")
-                .set("X-Title", "Ferrox IDE");
+            req = req.set("HTTP-Referer", "https://github.com/inrryoff/GemAi-Studio").set("X-Title", "Ferrox IDE");
         }
 
         let v: Value = match req.send_json(body) {
-            Ok(r) => r
-                .into_json()
-                .map_err(|_| "A resposta da API veio incompleta. Tente novamente.".to_string())?,
+            Ok(r) => r.into_json().map_err(|_| AiCallErr::cascade("Resposta incompleta da API."))?,
             Err(ureq::Error::Status(code, r)) => {
                 let raw = r.into_string().unwrap_or_default();
-                return Err(humanize_status_error(code, &raw));
+                if !use_text_tags && is_tools_400_error(code, &raw) {
+                    save_model_native_tools_flag(prefix, provider, model, false);
+                    use_text_tags = true;
+                    trace_log.push(format!("{model}: erro {code} em tools -> alternado para tags <tool>"));
+                    continue;
+                }
+                return Err(AiCallErr::cascade(humanize_status_error(code, &raw)));
             }
-            Err(err) => return Err(humanize_network_error(&err)),
+            Err(err) => return Err(AiCallErr::cascade(humanize_network_error(&err))),
         };
 
-        let msg = v
-            .get("choices")
-            .and_then(|c| c.as_array())
-            .and_then(|a| a.first())
-            .and_then(|c| c.get("message"))
-            .cloned()
-            .unwrap_or_else(|| json!({}));
+        let msg = v.get("choices").and_then(|c| c.as_array()).and_then(|a| a.first()).and_then(|c| c.get("message")).cloned().unwrap_or_else(|| json!({}));
+        let text_content = msg.get("content").and_then(|x| x.as_str()).unwrap_or("").to_string();
 
-        let tool_calls = msg
-            .get("tool_calls")
-            .and_then(|t| t.as_array())
-            .cloned()
-            .unwrap_or_default();
+        if use_text_tags {
+            match parse_tool_tags(&text_content, &discovered_mcp) {
+                ParsedTags::None => {
+                    bridge.emit_progress("done", "Finalizando resposta...");
+                    return Ok(json!({
+                        "ok": true,
+                        "output": if text_content.is_empty() { "Acao concluida.".to_string() } else { text_content },
+                        "toolActions": tool_actions,
+                        "traceLog": trace_log,
+                        "previewHtml": preview_html
+                    }));
+                }
+                ParsedTags::Invalid(why) => {
+                    syntax_failures += 1;
+                    trace_log.push(format!("Auto-correcao de tag ({syntax_failures}/2): {why}"));
+                    if syntax_failures > 2 {
+                        return Err(AiCallErr::cascade("Modelo falhou 2x no formato <tool>. Acionando fallback."));
+                    }
+                    messages.push(json!({ "role": "assistant", "content": text_content }));
+                    messages.push(json!({
+                        "role": "user",
+                        "content": format!("Formato invalido ({why}). Tente novamente usando JSON valido em <tool>{{\"name\":\"...\",\"arguments\":{{...}}}}</tool>.")
+                    }));
+                    continue;
+                }
+                ParsedTags::Calls(calls) => {
+                    syntax_failures = 0;
+                    messages.push(json!({ "role": "assistant", "content": text_content }));
+                    let mut result_buf = String::new();
+                    for (tname, targs) in calls {
+                        let res = exec_ai_tool(root, prefix, saf_mode, bridge, &tname, &targs, env_json, &mut tool_actions, &mut trace_log, &mut preview_html, &mut discovered_mcp);
+                        result_buf.push_str(&format!("<tool_result name=\"{tname}\">{res}</tool_result>\n"));
+                    }
+                    messages.push(json!({ "role": "user", "content": result_buf }));
+                    continue;
+                }
+            }
+        }
 
+        let tool_calls = msg.get("tool_calls").and_then(|t| t.as_array()).cloned().unwrap_or_default();
         if tool_calls.is_empty() {
             bridge.emit_progress("done", "Finalizando resposta...");
-            let text = msg
-                .get("content")
-                .and_then(|x| x.as_str())
-                .unwrap_or("")
-                .to_string();
             return Ok(json!({
                 "ok": true,
-                "output": if text.is_empty() { "Acao concluida.".to_string() } else { text },
+                "output": if text_content.is_empty() { "Acao concluida.".to_string() } else { text_content },
                 "toolActions": tool_actions,
                 "traceLog": trace_log,
                 "previewHtml": preview_html
@@ -3157,28 +3545,28 @@ fn call_openai_compat_with_tools(
             let func = call.get("function").cloned().unwrap_or_else(|| json!({}));
             let name = func.get("name").and_then(|x| x.as_str()).unwrap_or("");
             let args_raw = func.get("arguments").and_then(|x| x.as_str()).unwrap_or("{}");
-            let args: Value = serde_json::from_str(args_raw).unwrap_or_else(|_| json!({}));
-            let result = exec_ai_tool(
-                root,
-                prefix,
-                saf_mode,
-                bridge,
-                name,
-                &args,
-                env_json,
-                &mut tool_actions,
-                &mut trace_log,
-                &mut preview_html,
-            );
-            messages.push(json!({
-                "role": "tool",
-                "tool_call_id": call_id,
-                "content": result
-            }));
+            let parsed_args: Result<Value, _> = if args_raw.trim().is_empty() { Ok(json!({})) } else { serde_json::from_str(args_raw) };
+            let args = match parsed_args {
+                Ok(v) => { syntax_failures = 0; v }
+                Err(_) => {
+                    syntax_failures += 1;
+                    trace_log.push(format!("Auto-correcao JSON nativo ({syntax_failures}/2)"));
+                    if syntax_failures > 2 {
+                        return Err(AiCallErr::cascade("Modelo falhou 2x no JSON de argumentos."));
+                    }
+                    messages.push(json!({
+                        "role": "tool",
+                        "tool_call_id": call_id,
+                        "content": "{\"error\":\"Argumentos JSON invalidos. Corrija e tente novamente.\"}"
+                    }));
+                    continue;
+                }
+            };
+            let result = exec_ai_tool(root, prefix, saf_mode, bridge, name, &args, env_json, &mut tool_actions, &mut trace_log, &mut preview_html, &mut discovered_mcp);
+            messages.push(json!({ "role": "tool", "tool_call_id": call_id, "content": result }));
         }
     }
-
-    Err("A IA precisou de muitas etapas seguidas nesta resposta. Divida a tarefa em passos menores.".to_string())
+    Err(AiCallErr::cascade("Muitas etapas seguidas neste modelo."))
 }
 
 fn call_anthropic_with_tools(
@@ -3191,17 +3579,14 @@ fn call_anthropic_with_tools(
     prefix_dir: &str,
     env_json: &str,
     bridge: &mut JniBridge,
-) -> Result<Value, String> {
+) -> Result<Value, AiCallErr> {
     if api_key.trim().is_empty() {
-        return Err("Chave ANTHROPIC_API_KEY ausente. Configure em Configuracoes -> Contas & Provedores.".to_string());
+        return Err(AiCallErr::cascade("Chave ANTHROPIC_API_KEY ausente."));
     }
-
     let saf_mode = workspace_dir.starts_with("saf://");
     let root = Path::new(workspace_dir);
     let prefix = Path::new(prefix_dir);
-    if !saf_mode {
-        let _ = fs::create_dir_all(root);
-    }
+    if !saf_mode { let _ = fs::create_dir_all(root); }
     let _ = fs::create_dir_all(prefix);
 
     let mut messages: Vec<Value> = Vec::new();
@@ -3216,11 +3601,10 @@ fn call_anthropic_with_tools(
     }
 
     let endpoint = format!("{}/messages", base_url.trim_end_matches('/'));
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(20))
-        .timeout_read(Duration::from_secs(90))
-        .build();
-    let tools = anthropic_format_tools();
+    let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(20)).timeout_read(Duration::from_secs(90)).build();
+    let mut discovered_mcp = mcp_load_cached_or_discover(prefix);
+    let mut use_text_tags = !load_model_native_tools_flag(prefix, "anthropic", model);
+    let mut syntax_failures = 0usize;
     let mut tool_actions = Vec::new();
     let mut trace_log = Vec::new();
     let mut preview_html: Option<String> = None;
@@ -3234,14 +3618,21 @@ fn call_anthropic_with_tools(
         bridge.emit_progress("thinking", &think_msg);
         trace_log.push(think_msg);
 
+        let sys_final = if use_text_tags {
+            build_tag_mode_system(system_instruction, &discovered_mcp)
+        } else {
+            system_instruction.to_string()
+        };
         let mut body = json!({
             "model": model,
             "max_tokens": 4096,
-            "messages": messages,
-            "tools": tools
+            "messages": messages
         });
-        if !system_instruction.trim().is_empty() {
-            body["system"] = json!(system_instruction);
+        if !use_text_tags {
+            body["tools"] = anthropic_format_tools(&discovered_mcp);
+        }
+        if !sys_final.trim().is_empty() {
+            body["system"] = json!(sys_final);
         }
 
         let v: Value = match agent
@@ -3251,33 +3642,67 @@ fn call_anthropic_with_tools(
             .set("Content-Type", "application/json")
             .send_json(body)
         {
-            Ok(r) => r
-                .into_json()
-                .map_err(|_| "A resposta da API veio incompleta. Tente novamente.".to_string())?,
+            Ok(r) => r.into_json().map_err(|_| AiCallErr::cascade("Resposta incompleta da API Anthropic."))?,
             Err(ureq::Error::Status(code, r)) => {
                 let raw = r.into_string().unwrap_or_default();
-                return Err(humanize_status_error(code, &raw));
+                if !use_text_tags && is_tools_400_error(code, &raw) {
+                    save_model_native_tools_flag(prefix, "anthropic", model, false);
+                    use_text_tags = true;
+                    trace_log.push(format!("{model}: erro {code} em tools -> alternado para tags <tool>"));
+                    continue;
+                }
+                return Err(AiCallErr::cascade(humanize_status_error(code, &raw)));
             }
-            Err(err) => return Err(humanize_network_error(&err)),
+            Err(err) => return Err(AiCallErr::cascade(humanize_network_error(&err))),
         };
 
-        let blocks = v
-            .get("content")
-            .and_then(|c| c.as_array())
-            .cloned()
-            .unwrap_or_default();
-
+        let blocks = v.get("content").and_then(|c| c.as_array()).cloned().unwrap_or_default();
         let mut tool_uses = Vec::new();
         let mut text_out = String::new();
         for b in &blocks {
             match b.get("type").and_then(|t| t.as_str()).unwrap_or("") {
                 "tool_use" => tool_uses.push(b.clone()),
-                "text" => {
-                    if let Some(t) = b.get("text").and_then(|x| x.as_str()) {
-                        text_out.push_str(t);
-                    }
-                }
+                "text" => if let Some(t) = b.get("text").and_then(|x| x.as_str()) { text_out.push_str(t); },
                 _ => {}
+            }
+        }
+
+        if use_text_tags {
+            match parse_tool_tags(&text_out, &discovered_mcp) {
+                ParsedTags::None => {
+                    bridge.emit_progress("done", "Finalizando resposta...");
+                    return Ok(json!({
+                        "ok": true,
+                        "output": if text_out.is_empty() { "Acao concluida.".to_string() } else { text_out },
+                        "toolActions": tool_actions,
+                        "traceLog": trace_log,
+                        "previewHtml": preview_html
+                    }));
+                }
+                ParsedTags::Invalid(why) => {
+                    syntax_failures += 1;
+                    trace_log.push(format!("Auto-correcao de tag ({syntax_failures}/2): {why}"));
+                    if syntax_failures > 2 {
+                        return Err(AiCallErr::cascade("Modelo falhou 2x no formato <tool>."));
+                    }
+                    messages.push(json!({ "role": "assistant", "content": text_out }));
+                    messages.push(json!({
+                        "role": "user",
+                        "content": format!("Formato invalido ({why}). Tente novamente usando JSON valido em <tool>{{\"name\":\"...\",\"arguments\":{{...}}}}</tool>.")
+                    }));
+                    continue;
+                }
+                ParsedTags::Calls(calls) => {
+                    syntax_failures = 0;
+                    messages.push(json!({ "role": "assistant", "content": text_out }));
+                    let mut result_buf = String::new();
+                    for (tname, targs) in calls {
+                        let res = exec_ai_tool(root, prefix, saf_mode, bridge, &tname, &targs, env_json, &mut tool_actions, &mut trace_log, &mut preview_html, &mut discovered_mcp);
+                        result_buf.push_str(&format!("<tool_result name=\"{tname}\">{res}</tool_result>\n"));
+                    }
+                    messages.push(json!({ "role": "user", "content": result_buf }));
+                    continue;
+                }
             }
         }
 
@@ -3292,66 +3717,24 @@ fn call_anthropic_with_tools(
             }));
         }
 
+        syntax_failures = 0;
         messages.push(json!({ "role": "assistant", "content": blocks }));
         let mut results_blocks = Vec::new();
         for tu in tool_uses {
             let id = tu.get("id").and_then(|x| x.as_str()).unwrap_or("");
             let name = tu.get("name").and_then(|x| x.as_str()).unwrap_or("");
             let args = tu.get("input").cloned().unwrap_or_else(|| json!({}));
-            let res_str = exec_ai_tool(
-                root,
-                prefix,
-                saf_mode,
-                bridge,
-                name,
-                &args,
-                env_json,
-                &mut tool_actions,
-                &mut trace_log,
-                &mut preview_html,
-            );
-            results_blocks.push(json!({
-                "type": "tool_result",
-                "tool_use_id": id,
-                "content": res_str
-            }));
+            let res_str = exec_ai_tool(root, prefix, saf_mode, bridge, name, &args, env_json, &mut tool_actions, &mut trace_log, &mut preview_html, &mut discovered_mcp);
+            results_blocks.push(json!({ "type": "tool_result", "tool_use_id": id, "content": res_str }));
         }
         messages.push(json!({ "role": "user", "content": results_blocks }));
     }
-
-    Err("A IA precisou de muitas etapas seguidas nesta resposta. Divida a tarefa em passos menores.".to_string())
+    Err(AiCallErr::cascade("Muitas etapas seguidas neste modelo."))
 }
 
-fn search_workspace_text(root: &Path, query: &str, max_hits: usize) -> Vec<Value> {
-    let q_lower = query.to_lowercase();
-    let mut files = Vec::new();
-    collect_files_recursive(root, root, &mut files, true);
-    let mut hits = Vec::new();
-
-    for (rel, abs) in files {
-        if hits.len() >= max_hits {
-            break;
-        }
-        let Ok(bytes) = fs::read(&abs) else { continue };
-        if bytes.len() > MAX_READ_BYTES || bytes.contains(&0) {
-            continue;
-        }
-        let text = String::from_utf8_lossy(&bytes);
-        for (idx, line) in text.lines().enumerate() {
-            if line.to_lowercase().contains(&q_lower) {
-                hits.push(json!({
-                    "path": rel,
-                    "line": idx + 1,
-                    "snippet": line.trim().chars().take(120).collect::<String>()
-                }));
-                if hits.len() >= max_hits {
-                    break;
-                }
-            }
-        }
-    }
-    hits
-}
+// =========================================================================
+// Workspace Archive & Diff Helpers
+// =========================================================================
 
 fn export_workspace_zip(root: &Path, out_zip: &Path) -> Result<usize, String> {
     let mut files = Vec::new();
@@ -3394,7 +3777,6 @@ fn build_unified_diff(old_text: &str, new_text: &str, label: &str) -> String {
     if old_lines == new_lines {
         return format!("--- {label}\n+++ {label}\n(sem alteracoes)");
     }
-
     let n = old_lines.len();
     let m = new_lines.len();
     if n.saturating_mul(m) > 250_000 {
@@ -3412,7 +3794,6 @@ fn build_unified_diff(old_text: &str, new_text: &str, label: &str) -> String {
         }
         return out;
     }
-
     let mut dp = vec![vec![0u32; m + 1]; n + 1];
     for i in (0..n).rev() {
         for j in (0..m).rev() {
@@ -3423,7 +3804,6 @@ fn build_unified_diff(old_text: &str, new_text: &str, label: &str) -> String {
             };
         }
     }
-
     let mut ops: Vec<(char, &str)> = Vec::with_capacity(n + m);
     let (mut i, mut j) = (0usize, 0usize);
     while i < n && j < m {
@@ -3439,19 +3819,11 @@ fn build_unified_diff(old_text: &str, new_text: &str, label: &str) -> String {
             j += 1;
         }
     }
-    while i < n {
-        ops.push(('-', old_lines[i]));
-        i += 1;
-    }
-    while j < m {
-        ops.push(('+', new_lines[j]));
-        j += 1;
-    }
-
+    while i < n { ops.push(('-', old_lines[i])); i += 1; }
+    while j < m { ops.push(('+', new_lines[j])); j += 1; }
     let added = ops.iter().filter(|(k, _)| *k == '+').count();
     let removed = ops.iter().filter(|(k, _)| *k == '-').count();
     let mut out = format!("--- a/{label}\n+++ b/{label}\n@@ -{n} +{m} (+{added}/-{removed}) @@\n");
-
     let mut idx = 0usize;
     let total = ops.len();
     let mut shown = 0usize;
@@ -3463,23 +3835,16 @@ fn build_unified_diff(old_text: &str, new_text: &str, label: &str) -> String {
                 end += 1;
             }
             let ctx_end = (end + 2).min(total);
-            if start > 0 && idx > 2 {
-                out.push_str("...\n");
-            }
+            if start > 0 && idx > 2 { out.push_str("...\n"); }
             for k in start..ctx_end {
                 out.push(ops[k].0);
                 out.push_str(ops[k].1);
                 out.push('\n');
                 shown += 1;
-                if shown >= 260 {
-                    out.push_str("... (diff truncado)\n");
-                    break;
-                }
+                if shown >= 260 { out.push_str("... (diff truncado)\n"); break; }
             }
             idx = ctx_end;
-        } else {
-            idx += 1;
-        }
+        } else { idx += 1; }
     }
     out
 }
@@ -3546,10 +3911,10 @@ pub extern "system" fn Java_com_ferrox_studio_NativeCore_callAiAgent<'a>(
             _ => call_openai_compat_with_tools(&prov, &url, &key, &mdl, &sys, &hist, &ws, &px, &ev, &mut bridge),
         }
     }))
-    .unwrap_or_else(|_| Err("Erro inesperado no cliente Rust. Tente novamente.".to_string()));
+    .unwrap_or_else(|_| Err(AiCallErr::cascade("Erro inesperado no cliente Rust.")));
     match out {
         Ok(val) => string_to_jstr(&mut env, val.to_string()),
-        Err(e) => string_to_jstr(&mut env, json!({ "ok": false, "error": e }).to_string()),
+        Err(e) => string_to_jstr(&mut env, json!({ "ok": false, "error": e.message, "fallbackNeeded": e.fallback_needed }).to_string()),
     }
 }
 
@@ -3574,17 +3939,58 @@ pub extern "system" fn Java_com_ferrox_studio_NativeCore_callGemini<'a>(
     let px = jstr_to_string(&mut env, prefix_dir);
     let ev = jstr_to_string(&mut env, env_json);
     let out = catch_unwind(AssertUnwindSafe(|| {
-        let mut bridge = JniBridge {
-            env: &mut env,
-            obj: &bridge_obj,
-        };
+        let mut bridge = JniBridge { env: &mut env, obj: &bridge_obj };
         call_gemini_with_tools(&key, &mdl, &sys, &hist, &ws, &px, &ev, &mut bridge)
     }))
-    .unwrap_or_else(|_| Err("Erro inesperado no cliente Rust. Tente novamente.".to_string()));
+    .unwrap_or_else(|_| Err(AiCallErr::cascade("Erro inesperado no cliente Rust.")));
     match out {
         Ok(val) => string_to_jstr(&mut env, val.to_string()),
-        Err(e) => string_to_jstr(&mut env, json!({ "ok": false, "error": e }).to_string()),
+        Err(e) => string_to_jstr(&mut env, json!({ "ok": false, "error": e.message, "fallbackNeeded": e.fallback_needed }).to_string()),
     }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_ferrox_studio_NativeCore_syncMcpServers(
+    mut env: JNIEnv,
+    _cls: JClass,
+    prefix_dir: JString,
+    servers_json: JString,
+) -> jstring {
+    let px = jstr_to_string(&mut env, prefix_dir);
+    let sj = jstr_to_string(&mut env, servers_json);
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        let prefix = Path::new(&px);
+        let etc_dir = prefix.join("etc");
+        let tmp_dir = prefix.join("tmp");
+        let _ = fs::create_dir_all(&etc_dir);
+        let _ = fs::create_dir_all(&tmp_dir);
+        let _ = fs::write(etc_dir.join("ferrox_mcp.json"), &sj);
+        let servers = load_mcp_servers(prefix);
+        let mut report = Vec::new();
+        let mut total_tools = 0usize;
+        let mut cached = Vec::new();
+        for srv in servers.iter().filter(|s| s.enabled) {
+            match mcp_list_server_tools(prefix, srv) {
+                Ok(tools) => {
+                    total_tools += tools.len();
+                    report.push(format!("{}: {} ferramenta(s)", srv.name, tools.len()));
+                    cached.extend(tools);
+                }
+                Err(e) => report.push(format!("{}: falha ({e})", srv.name)),
+            }
+        }
+        if let Ok(txt) = serde_json::to_string(&cached) {
+            let _ = fs::write(tmp_dir.join("ferrox_mcp_cache.json"), txt);
+        }
+        let summary = if report.is_empty() {
+            "MCP salvo (nenhum servidor ativo).".to_string()
+        } else {
+            format!("MCP ativo ({total_tools} tools): {}", report.join(" · "))
+        };
+        json!({ "ok": true, "output": summary }).to_string()
+    }))
+    .unwrap_or_else(|_| json!({ "ok": false, "error": "Erro ao sincronizar servidores MCP." }).to_string());
+    string_to_jstr(&mut env, res)
 }
 
 #[no_mangle]

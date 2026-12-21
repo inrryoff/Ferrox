@@ -8,7 +8,6 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -17,30 +16,29 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Gavel
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SystemUpdateAlt
 import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -49,11 +47,15 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,14 +65,21 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.ferrox.studio.AiAdmissionFilter
 import com.ferrox.studio.AiCatalog
+import com.ferrox.studio.AiKeyDetector
 import com.ferrox.studio.AiProvider
+import com.ferrox.studio.CascadeCandidate
 import com.ferrox.studio.GitHubDeviceCode
 import com.ferrox.studio.GoogleAccountSummary
+import com.ferrox.studio.McpServerConfig
+import com.ferrox.studio.SecurityVault
+import kotlinx.coroutines.launch
 
 data class GeminiModelOption(
     val id: String,
@@ -92,6 +101,10 @@ fun SettingsOverlay(
     activeModel: String,
     customInstruction: String,
     vaultKeys: List<String>,
+    cascadeList: List<CascadeCandidate>,
+    mcpServers: List<McpServerConfig>,
+    mcpStatus: String,
+    mcpBusy: Boolean,
     account: GoogleAccountSummary?,
     oauthStatus: String,
     deviceCode: GitHubDeviceCode?,
@@ -100,6 +113,10 @@ fun SettingsOverlay(
     pkgStatus: String,
     pkgBusy: Boolean,
     onSelectProviderAndModel: (AiProvider, String) -> Unit,
+    onUpdateCascade: (List<CascadeCandidate>) -> Unit,
+    onSaveMcpServer: (McpServerConfig) -> Unit,
+    onRemoveMcpServer: (String) -> Unit,
+    onSyncMcp: () -> Unit,
     onChangeCustomInstruction: (String) -> Unit,
     onSaveSecret: (String, String) -> Unit,
     onRemoveSecret: (String) -> Unit,
@@ -113,22 +130,33 @@ fun SettingsOverlay(
     onClose: () -> Unit
 ) {
     val ctx = LocalContext.current
-    var customModelDraft by remember(activeModel) { mutableStateOf(activeModel) }
-    var secretKeyDraft by remember { mutableStateOf("GEMINI_API_KEY") }
+    val scope = rememberCoroutineScope()
+    var onlineKeyDraft by remember { mutableStateOf("") }
+    var onlineDetectBusy by remember { mutableStateOf(false) }
+    var onlineStatusMsg by remember { mutableStateOf("") }
+    var customOnlineModelDraft by remember { mutableStateOf("") }
+    var localUrlDraft by remember { mutableStateOf(AiProvider.CUSTOM.defaultBaseUrl) }
+    var localKeyDraft by remember { mutableStateOf("") }
+    var localModelDraft by remember { mutableStateOf("") }
+    var cascadeCustomModel by remember { mutableStateOf("") }
+    var cascadeProviderIdx by remember { mutableIntStateOf(0) }
+    var mcpNameDraft by remember { mutableStateOf("") }
+    var mcpTransportDraft by remember { mutableStateOf("stdio") }
+    var mcpTargetDraft by remember { mutableStateOf("") }
+    var secretKeyDraft by remember { mutableStateOf("") }
     var secretValDraft by remember { mutableStateOf("") }
-    var showAuthHelpDialog by remember { mutableStateOf(false) }
 
+    val configuredOnlineProviders = AiProvider.onlineProviders.filter { vaultKeys.contains(it.vaultKeyName) }
+    val localConnected = vaultKeys.contains("CUSTOM_AI_BASE_URL") || vaultKeys.contains("CUSTOM_AI_API_KEY")
+    val externalSecrets = vaultKeys.filterNot { it in SecurityVault.INTERNAL_SECRET_KEYS }
     val githubConnected = vaultKeys.contains("OAUTH_GITHUB_ACCESS_TOKEN") || vaultKeys.contains("GITHUB_TOKEN")
 
     Dialog(
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = CanvasBg
-        ) {
-            Column(modifier = Modifier.fillMaxSize()) {
+        Surface(modifier = Modifier.fillMaxSize(), color = CanvasBg) {
+            Column(modifier = Modifier.fillMaxSize().imePadding()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -138,17 +166,8 @@ fun SettingsOverlay(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            "Ferrox · Configuracoes & Cofre",
-                            color = TextPrimary,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 16.sp
-                        )
-                        Text(
-                            "com.ferrox.studio · Secrets AES-256-GCM · Contas · Git · \$PREFIX",
-                            color = TextSecondary,
-                            fontSize = 11.sp
-                        )
+                        Text("Ferrox · Configuracoes & Cofre", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text("Orquestrador 4 Camadas · MCP · Secrets AES-256-GCM · \$PREFIX", color = TextSecondary, fontSize = 11.sp)
                     }
                     IconButton(onClick = onClose) {
                         Icon(Icons.Default.Close, "Fechar configuracoes", tint = TextPrimary)
@@ -162,165 +181,138 @@ fun SettingsOverlay(
                 ) {
                     item {
                         SectionHeader(
-                            icon = Icons.Default.Key,
-                            title = "Contas & Provedores de IA",
-                            subtitle = "Adicione chaves de acesso ou endpoint local para usar qualquer agente abaixo (AES-256-GCM)."
+                            icon = Icons.Default.AutoAwesome,
+                            title = "Provedores de IA (2 campos)",
+                            subtitle = "Cole sua chave de API: identificamos Gemini, Claude, OpenAI, OpenRouter ou Groq sem gastar tokens."
                         )
-                    }
-                    items(AiProvider.entries) { prov ->
-                        val isConfigured = vaultKeys.contains(prov.vaultKeyName) ||
-                            (prov == AiProvider.CUSTOM && vaultKeys.contains("CUSTOM_AI_BASE_URL"))
-                        var provKeyDraft by remember(prov) { mutableStateOf("") }
-                        var provUrlDraft by remember(prov) { mutableStateOf(prov.defaultBaseUrl) }
-
+                        Spacer(Modifier.height(8.dp))
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(SurfaceBg)
-                                .border(
-                                    1.dp,
-                                    if (isConfigured) AccentRustBright.copy(alpha = 0.65f) else HairlineBorder,
-                                    RoundedCornerShape(10.dp)
-                                )
-                                .padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(SurfaceBg)
+                                .border(1.dp, if (configuredOnlineProviders.isNotEmpty()) AccentRustBright.copy(alpha = 0.65f) else HairlineBorder, RoundedCornerShape(10.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("IA Online", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, modifier = Modifier.weight(1f))
                                 Text(
-                                    prov.displayName,
-                                    color = TextPrimary,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    if (isConfigured) "Conectado" else "Nao conectado",
-                                    color = if (isConfigured) AccentYellow else TextSecondary,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 10.5.sp
+                                    if (configuredOnlineProviders.isEmpty()) "Nenhuma chave"
+                                    else configuredOnlineProviders.joinToString(" · ") { it.displayName },
+                                    color = if (configuredOnlineProviders.isEmpty()) TextSecondary else AccentEmerald,
+                                    fontFamily = FontFamily.Monospace, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Text(prov.authSubtitle, color = TextSecondary, fontSize = 11.sp)
-                            if (prov == AiProvider.CUSTOM) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 OutlinedTextField(
-                                    value = provUrlDraft,
-                                    onValueChange = { provUrlDraft = it },
-                                    singleLine = true,
-                                    label = { Text("Base URL (Ollama / OpenAI compat)", fontSize = 10.5.sp) },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                OutlinedTextField(
-                                    value = provKeyDraft,
-                                    onValueChange = { provKeyDraft = it },
-                                    singleLine = true,
+                                    value = onlineKeyDraft, onValueChange = { onlineKeyDraft = it },
+                                    modifier = Modifier.weight(1f), singleLine = true,
                                     visualTransformation = PasswordVisualTransformation(),
-                                    label = { Text(prov.vaultKeyName, fontSize = 10.5.sp) },
-                                    modifier = Modifier.weight(1f)
+                                    label = { Text("Chave API Online", fontSize = 11.sp) },
+                                    placeholder = { Text("AIza..., sk-..., sk-ant-, gsk_...", fontSize = 11.sp) }
                                 )
                                 Button(
+                                    enabled = !onlineDetectBusy && onlineKeyDraft.isNotBlank(),
                                     onClick = {
-                                        if (prov == AiProvider.CUSTOM && provUrlDraft.isNotBlank()) {
-                                            onSaveSecret("CUSTOM_AI_BASE_URL", provUrlDraft.trim())
-                                        }
-                                        if (provKeyDraft.isNotBlank()) {
-                                            onSaveSecret(prov.vaultKeyName, provKeyDraft.trim())
-                                            provKeyDraft = ""
+                                        val key = onlineKeyDraft.trim()
+                                        onlineDetectBusy = true
+                                        onlineStatusMsg = "Identificando provedor..."
+                                        scope.launch {
+                                            val detected = AiKeyDetector.detectOnlineProvider(key)
+                                            onlineDetectBusy = false
+                                            if (detected == null) {
+                                                onlineStatusMsg = "Nao reconhecida automaticamente. Verifique a chave."
+                                            } else {
+                                                onSaveSecret(detected.vaultKeyName, key)
+                                                val defModel = AiCatalog.modelsByProvider[detected]?.firstOrNull()?.id ?: activeModel
+                                                onSelectProviderAndModel(detected, defModel)
+                                                onlineKeyDraft = ""
+                                                onlineStatusMsg = "Detectado ${detected.displayName} e salvo no Cofre."
+                                            }
                                         }
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = AccentRust)
+                                ) { Text(if (onlineDetectBusy) "..." else "Conectar", color = Color.White, fontSize = 12.sp) }
+                            }
+                            if (onlineStatusMsg.isNotBlank()) Text(onlineStatusMsg, color = AccentCyan, fontSize = 11.sp)
+                            configuredOnlineProviders.forEach { prov ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(ElevatedBg).padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("Salvar", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("${prov.displayName} (${prov.vaultKeyName})", color = AccentEmerald, fontFamily = FontFamily.Monospace, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                                    IconButton(onClick = { onRemoveSecret(prov.vaultKeyName) }, modifier = Modifier.size(24.dp)) {
+                                        Icon(Icons.Default.Delete, "Remover", tint = DangerRed, modifier = Modifier.size(15.dp))
+                                    }
                                 }
                             }
-                        }
-                    }
-
-                    item {
-                        HorizontalDivider(color = HairlineBorder, modifier = Modifier.padding(vertical = 4.dp))
-                        SectionHeader(
-                            icon = Icons.Default.Memory,
-                            title = "Modelos por Agente",
-                            subtitle = "Escolha o provedor e o modelo ativo para o chat."
-                        )
-                    }
-                    AiCatalog.modelsByProvider.forEach { (prov, models) ->
-                        item(key = "agent_header_${prov.id}") {
-                            Text(
-                                text = prov.displayName,
-                                color = AccentRustBright,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.5.sp,
-                                modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
-                            )
-                        }
-                        items(models, key = { "${prov.id}_${it.id}" }) { opt ->
-                            val selected = activeProvider == prov && activeModel == opt.id
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (selected) ElevatedBg else SurfaceBg)
-                                    .border(
-                                        1.dp,
-                                        if (selected) AccentRustBright else HairlineBorder,
-                                        RoundedCornerShape(10.dp)
-                                    )
-                                    .clickable { onSelectProviderAndModel(prov, opt.id) }
-                                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Icon(
-                                    if (selected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                                    null,
-                                    tint = if (selected) AccentRustBright else TextSecondary,
-                                    modifier = Modifier.size(18.dp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(
+                                    value = customOnlineModelDraft, onValueChange = { customOnlineModelDraft = it },
+                                    modifier = Modifier.weight(1f), singleLine = true,
+                                    label = { Text("Modelo customizado (opcional)", fontSize = 10.5.sp) },
+                                    placeholder = { Text("Ex: gemini-2.5-pro, gpt-4.1", fontSize = 11.sp) }
                                 )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(opt.title, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                    Text("${opt.id} · ${opt.note}", color = TextSecondary, fontSize = 11.sp)
-                                }
+                                TextButton(
+                                    enabled = customOnlineModelDraft.isNotBlank(),
+                                    onClick = {
+                                        val mdl = customOnlineModelDraft.trim()
+                                        val (ok, reason) = AiAdmissionFilter.validateModel(mdl)
+                                        if (!ok) Toast.makeText(ctx, reason ?: "Modelo bloqueado.", Toast.LENGTH_LONG).show()
+                                        else {
+                                            val targetProv = if (activeProvider == AiProvider.CUSTOM) configuredOnlineProviders.firstOrNull() ?: AiProvider.GEMINI else activeProvider
+                                            onSelectProviderAndModel(targetProv, mdl)
+                                            customOnlineModelDraft = ""
+                                        }
+                                    }
+                                ) { Text("Aplicar", color = AccentCyan, fontSize = 12.sp) }
                             }
                         }
                     }
 
                     item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Column(
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(SurfaceBg)
+                                .border(1.dp, if (localConnected) AccentCyan.copy(alpha = 0.65f) else HairlineBorder, RoundedCornerShape(10.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("IA Local", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, modifier = Modifier.weight(1f))
+                                Text(if (localConnected) "Configurado" else "Ollama / llama.cpp", color = if (localConnected) AccentCyan else TextSecondary, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp)
+                            }
                             OutlinedTextField(
-                                value = customModelDraft,
-                                onValueChange = { customModelDraft = it },
-                                modifier = Modifier.weight(1f),
-                                singleLine = true,
-                                label = { Text("ID especifico em ${activeProvider.displayName}", fontSize = 11.sp) }
+                                value = localUrlDraft, onValueChange = { localUrlDraft = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                                label = { Text("Endpoint Base URL", fontSize = 11.sp) }, placeholder = { Text("http://127.0.0.1:11434/v1", fontSize = 11.sp) }
                             )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(
+                                    value = localKeyDraft, onValueChange = { localKeyDraft = it }, modifier = Modifier.weight(1f), singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(), label = { Text("Token (opcional)", fontSize = 11.sp) }, placeholder = { Text("Bearer opcional", fontSize = 11.sp) }
+                                )
+                                OutlinedTextField(
+                                    value = localModelDraft, onValueChange = { localModelDraft = it }, modifier = Modifier.weight(1f), singleLine = true,
+                                    label = { Text("Modelo local", fontSize = 11.sp) }, placeholder = { Text("qwen2.5-coder:7b", fontSize = 11.sp) }
+                                )
+                            }
                             Button(
                                 onClick = {
-                                    val clean = customModelDraft.trim()
-                                    if (clean.isNotEmpty()) onSelectProviderAndModel(activeProvider, clean)
+                                    val urlClean = localUrlDraft.trim().ifBlank { AiProvider.CUSTOM.defaultBaseUrl }
+                                    val mdl = localModelDraft.trim().ifBlank { "qwen2.5-coder:7b" }
+                                    val (ok, reason) = AiAdmissionFilter.validateModel(mdl)
+                                    if (!ok) Toast.makeText(ctx, reason ?: "Modelo bloqueado.", Toast.LENGTH_LONG).show()
+                                    else {
+                                        onSaveSecret("CUSTOM_AI_BASE_URL", urlClean)
+                                        if (localKeyDraft.isNotBlank()) onSaveSecret("CUSTOM_AI_API_KEY", localKeyDraft.trim())
+                                        onSelectProviderAndModel(AiProvider.CUSTOM, mdl)
+                                        localKeyDraft = ""
+                                    }
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = AccentRust)
-                            ) {
-                                Text("Aplicar", color = Color.White, fontWeight = FontWeight.SemiBold)
-                            }
+                                colors = ButtonDefaults.buttonColors(containerColor = ElevatedBg), modifier = Modifier.fillMaxWidth()
+                            ) { Text("Salvar IA Local e Ativar", color = AccentCyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
                         }
                         Spacer(Modifier.height(8.dp))
                         OutlinedTextField(
-                            value = customInstruction,
-                            onValueChange = onChangeCustomInstruction,
-                            modifier = Modifier.fillMaxWidth(),
-                            minLines = 2,
-                            maxLines = 4,
-                            label = { Text("Instrucao extra para a IA (opcional)", fontSize = 11.sp) },
+                            value = customInstruction, onValueChange = onChangeCustomInstruction, modifier = Modifier.fillMaxWidth(),
+                            minLines = 2, maxLines = 4, label = { Text("Instrucao extra para a IA (opcional)", fontSize = 11.sp) },
                             placeholder = { Text("Ex: Priorize Rust e explique com exemplos curtos.", fontSize = 12.sp) }
                         )
                     }
@@ -328,26 +320,139 @@ fun SettingsOverlay(
                     item {
                         HorizontalDivider(color = HairlineBorder, modifier = Modifier.padding(vertical = 4.dp))
                         SectionHeader(
+                            icon = Icons.Default.Layers,
+                            title = "Motor de Fallback em Cascata",
+                            subtitle = "Se o modelo principal falhar (429/500/offline ou 2 erros de tool), troca silenciosamente para o proximo."
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        val providerChoices = AiProvider.entries
+                        val selectedCascadeProv = providerChoices[cascadeProviderIdx % providerChoices.size]
+                        Column(
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(SurfaceBg)
+                                .border(1.dp, HairlineBorder, RoundedCornerShape(10.dp)).padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("1º (Principal): ${activeProvider.displayName} · $activeModel", color = AccentEmerald, fontFamily = FontFamily.Monospace, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            if (cascadeList.isEmpty()) {
+                                Text("Nenhum fallback adicional configurado.", color = TextSecondary, fontSize = 11.sp)
+                            } else {
+                                cascadeList.forEachIndexed { idx, item ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(ElevatedBg).padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("${idx + 2}º · ${item.provider.displayName} · ${item.model}", color = TextPrimary, fontFamily = FontFamily.Monospace, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                        IconButton(enabled = idx > 0, onClick = {
+                                            val c = cascadeList.toMutableList(); val m = c.removeAt(idx); c.add(idx - 1, m); onUpdateCascade(c)
+                                        }, modifier = Modifier.size(26.dp)) { Icon(Icons.Default.ArrowUpward, "Subir", tint = if (idx > 0) AccentCyan else TextSecondary.copy(alpha = 0.3f), modifier = Modifier.size(15.dp)) }
+                                        IconButton(enabled = idx < cascadeList.lastIndex, onClick = {
+                                            val c = cascadeList.toMutableList(); val m = c.removeAt(idx); c.add(idx + 1, m); onUpdateCascade(c)
+                                        }, modifier = Modifier.size(26.dp)) { Icon(Icons.Default.ArrowDownward, "Descer", tint = if (idx < cascadeList.lastIndex) AccentCyan else TextSecondary.copy(alpha = 0.3f), modifier = Modifier.size(15.dp)) }
+                                        IconButton(onClick = {
+                                            val c = cascadeList.toMutableList(); c.removeAt(idx); onUpdateCascade(c)
+                                        }, modifier = Modifier.size(26.dp)) { Icon(Icons.Default.Delete, "Remover", tint = DangerRed, modifier = Modifier.size(15.dp)) }
+                                    }
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedButton(onClick = { cascadeProviderIdx = (cascadeProviderIdx + 1) % providerChoices.size }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                                    Text(selectedCascadeProv.displayName, fontSize = 11.sp, color = AccentYellow)
+                                }
+                                OutlinedTextField(
+                                    value = cascadeCustomModel, onValueChange = { cascadeCustomModel = it }, modifier = Modifier.weight(1f), singleLine = true,
+                                    label = { Text("Modelo de fallback", fontSize = 10.5.sp) },
+                                    placeholder = { Text(AiCatalog.modelsByProvider[selectedCascadeProv]?.firstOrNull()?.id ?: "gpt-4o-mini", fontSize = 10.5.sp) }
+                                )
+                                Button(
+                                    onClick = {
+                                        val mdl = cascadeCustomModel.trim().ifBlank { AiCatalog.modelsByProvider[selectedCascadeProv]?.firstOrNull()?.id.orEmpty() }
+                                        val (ok, reason) = AiAdmissionFilter.validateModel(mdl)
+                                        if (!ok) Toast.makeText(ctx, reason ?: "Modelo rejeitado.", Toast.LENGTH_LONG).show()
+                                        else {
+                                            val cand = CascadeCandidate(selectedCascadeProv, mdl)
+                                            if (cascadeList.none { it == cand }) onUpdateCascade(cascadeList + cand)
+                                            cascadeCustomModel = ""
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                                ) { Icon(Icons.Default.Add, null, tint = Color(0xFF052E1E), modifier = Modifier.size(16.dp)) }
+                            }
+                        }
+                    }
+
+                    item {
+                        HorizontalDivider(color = HairlineBorder, modifier = Modifier.padding(vertical = 4.dp))
+                        SectionHeader(
+                            icon = Icons.Default.Hub,
+                            title = "Servidores MCP (stdio / SSE)",
+                            subtitle = "Qualquer modelo aciona tools externas via buscar_ferramentas e executar_mcp."
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Column(
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(SurfaceBg)
+                                .border(1.dp, HairlineBorder, RoundedCornerShape(10.dp)).padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            mcpServers.forEach { srv ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(ElevatedBg).padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("${srv.name} [${srv.transport.uppercase()}]", color = if (srv.enabled) AccentCyan else TextSecondary, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                        Text(srv.target, color = TextSecondary, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Switch(checked = srv.enabled, onCheckedChange = { onSaveMcpServer(srv.copy(enabled = it)) })
+                                    IconButton(onClick = { onRemoveMcpServer(srv.id) }, modifier = Modifier.size(28.dp)) {
+                                        Icon(Icons.Default.Delete, "Remover", tint = DangerRed, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(
+                                    value = mcpNameDraft, onValueChange = { mcpNameDraft = it }, modifier = Modifier.weight(1f), singleLine = true,
+                                    label = { Text("Nome", fontSize = 10.5.sp) }, placeholder = { Text("Ex: git-mcp", fontSize = 10.5.sp) }
+                                )
+                                OutlinedButton(onClick = { mcpTransportDraft = if (mcpTransportDraft == "stdio") "sse" else "stdio" }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)) {
+                                    Text(mcpTransportDraft.uppercase(), color = AccentYellow, fontSize = 11.sp)
+                                }
+                            }
+                            OutlinedTextField(
+                                value = mcpTargetDraft, onValueChange = { mcpTargetDraft = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
+                                label = { Text(if (mcpTransportDraft == "stdio") "Comando stdio" else "Endpoint HTTP / SSE", fontSize = 10.5.sp) },
+                                placeholder = { Text(if (mcpTransportDraft == "stdio") "npx -y @modelcontextprotocol/server-filesystem ." else "https://meu-servidor.local/mcp", fontSize = 10.5.sp) }
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    enabled = mcpTargetDraft.isNotBlank(),
+                                    onClick = {
+                                        val cleanName = mcpNameDraft.trim().ifBlank { "mcp_${mcpServers.size + 1}" }
+                                        val id = cleanName.lowercase().replace(Regex("[^a-z0-9_-]"), "_").ifBlank { "mcp_${System.currentTimeMillis() % 1000}" }
+                                        onSaveMcpServer(McpServerConfig(id = id, name = cleanName, transport = mcpTransportDraft, target = mcpTargetDraft.trim(), enabled = true))
+                                        mcpNameDraft = ""; mcpTargetDraft = ""
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald), modifier = Modifier.weight(1f)
+                                ) { Text("Adicionar MCP", color = Color(0xFF052E1E), fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                                OutlinedButton(enabled = !mcpBusy, onClick = onSyncMcp, modifier = Modifier.weight(1f)) {
+                                    Text(if (mcpBusy) "Sincronizando..." else "Sincronizar tools", color = AccentCyan, fontSize = 11.5.sp)
+                                }
+                            }
+                            if (mcpStatus.isNotBlank()) Text(mcpStatus, color = AccentCyan, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp)
+                        }
+                    }
+
+                    item {
+                        HorizontalDivider(color = HairlineBorder, modifier = Modifier.padding(vertical = 4.dp))
+                        SectionHeader(
                             icon = Icons.Default.Key,
-                            title = "Cofre AES-256-GCM (Secrets & Variaveis)",
-                            subtitle = "As Secrets ficam apenas neste aparelho (Android Keystore) e NUNCA sao salvas na conta Google ou no historico."
+                            title = "Cofre AES-256-GCM (Secrets para APIs Externas)",
+                            subtitle = "Adicione chaves de servicos externos (Stripe, Supabase, Maps). A IA recebe apenas os nomes (\$VAR) para scripts e apps."
                         )
                         Spacer(Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            listOf(
-                                "GEMINI_API_KEY" to "Gemini",
-                                "OPENAI_API_KEY" to "OpenAI",
-                                "ANTHROPIC_API_KEY" to "Claude",
-                                "OPENROUTER_API_KEY" to "OpenRouter"
-                            ).forEach { (preset, label) ->
-                                OutlinedButton(
-                                    onClick = { secretKeyDraft = preset },
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("STRIPE_API_KEY" to "Stripe", "SUPABASE_URL" to "Supabase", "MAPS_API_KEY" to "Maps", "GITHUB_TOKEN" to "GH Token").forEach { (preset, label) ->
+                                OutlinedButton(onClick = { secretKeyDraft = preset }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp), modifier = Modifier.weight(1f)) {
                                     Text(label, fontSize = 10.sp, maxLines = 1)
                                 }
                             }
@@ -376,68 +481,42 @@ fun SettingsOverlay(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
-                                value = secretKeyDraft,
-                                onValueChange = { secretKeyDraft = it },
-                                modifier = Modifier.weight(1f),
-                                singleLine = true,
-                                label = { Text("Chave / Variavel", fontSize = 11.sp) }
+                                value = secretKeyDraft, onValueChange = { secretKeyDraft = it }, modifier = Modifier.weight(1f), singleLine = true,
+                                label = { Text("Variavel / Nome", fontSize = 11.sp) }, placeholder = { Text("Ex: RESEND_API_KEY", fontSize = 11.sp) }
                             )
                             OutlinedTextField(
-                                value = secretValDraft,
-                                onValueChange = { secretValDraft = it },
-                                modifier = Modifier.weight(1.2f),
-                                singleLine = true,
-                                visualTransformation = PasswordVisualTransformation(),
-                                label = { Text("Valor secreto", fontSize = 11.sp) }
+                                value = secretValDraft, onValueChange = { secretValDraft = it }, modifier = Modifier.weight(1.2f), singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(), label = { Text("Valor secreto", fontSize = 11.sp) }, placeholder = { Text("Cole o token aqui", fontSize = 11.sp) }
                             )
                         }
                         Spacer(Modifier.height(8.dp))
                         Button(
                             onClick = {
                                 if (secretKeyDraft.isNotBlank() && secretValDraft.isNotBlank()) {
-                                    onSaveSecret(secretKeyDraft, secretValDraft)
-                                    secretValDraft = ""
+                                    onSaveSecret(secretKeyDraft.trim(), secretValDraft.trim())
+                                    secretKeyDraft = ""; secretValDraft = ""
                                 }
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald),
-                            modifier = Modifier.fillMaxWidth()
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald), modifier = Modifier.fillMaxWidth()
                         ) {
                             Icon(Icons.Default.Security, null, tint = Color(0xFF1F0D04), modifier = Modifier.size(16.dp))
                             Text("  Salvar cifrado no Cofre", color = Color(0xFF1F0D04), fontWeight = FontWeight.SemiBold)
                         }
                     }
 
-                    if (vaultKeys.isEmpty()) {
-                        item {
-                            Text(
-                                "Nenhuma chave salva no Cofre ainda. Adicione GEMINI_API_KEY acima.",
-                                color = AccentAmber,
-                                fontSize = 11.5.sp
-                            )
-                        }
+                    if (externalSecrets.isEmpty()) {
+                        item { Text("Nenhuma Secret de API externa salva ainda.", color = TextSecondary, fontSize = 11.5.sp) }
                     } else {
-                        items(vaultKeys) { keyName ->
+                        items(externalSecrets) { keyName ->
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(SurfaceBg)
-                                    .border(1.dp, HairlineBorder, RoundedCornerShape(8.dp))
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(SurfaceBg).border(1.dp, HairlineBorder, RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    keyName,
-                                    color = AccentEmerald,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 12.sp,
-                                    modifier = Modifier.weight(1f)
-                                )
+                                Text(keyName, color = AccentEmerald, fontFamily = FontFamily.Monospace, fontSize = 12.sp, modifier = Modifier.weight(1f))
                                 Text("••••••••", color = TextSecondary, fontSize = 12.sp)
-                                IconButton(onClick = { onRemoveSecret(keyName) }) {
-                                    Icon(Icons.Default.Delete, "Remover", tint = DangerRed, modifier = Modifier.size(16.dp))
-                                }
+                                IconButton(onClick = { onRemoveSecret(keyName) }) { Icon(Icons.Default.Delete, "Remover", tint = DangerRed, modifier = Modifier.size(16.dp)) }
                             }
                         }
                     }
@@ -493,29 +572,28 @@ fun SettingsOverlay(
                                 }
                             }
 
-                            Button(
-                                modifier = Modifier.fillMaxWidth(),
-                                enabled = !deviceFlowBusy,
-                                onClick = onStartGitHubDeviceFlow,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (githubConnected) ElevatedBg else AccentEmerald
-                                )
-                            ) {
-                                Text(
-                                    if (githubConnected) "Reconectar GitHub (Device Flow)" else "Conectar GitHub (Device Flow · git push/pull)",
-                                    color = if (githubConnected) AccentEmerald else Color(0xFF1F0D04),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-
-                            if (githubConnected) {
-                                Text(
-                                    "GitHub pronto para git clone / git pull / git push no Terminal e IA.",
-                                    color = AccentEmerald,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
+                            if (!githubConnected) {
+                                Button(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    enabled = !deviceFlowBusy,
+                                    onClick = onStartGitHubDeviceFlow,
+                                    colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald)
+                                ) {
+                                    Text(
+                                        if (deviceFlowBusy) "Aguardando autorizacao no GitHub..." else "Conectar GitHub (Device Flow · git push/pull)",
+                                        color = Color(0xFF1F0D04),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            } else {
+                                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("GitHub conectado (git clone/pull/push ativos)", color = AccentEmerald, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                    TextButton(onClick = {
+                                        onRemoveSecret("OAUTH_GITHUB_ACCESS_TOKEN")
+                                        onRemoveSecret("GITHUB_TOKEN")
+                                    }) { Text("Desconectar", color = DangerRed, fontSize = 11.sp) }
+                                }
                             }
 
                             if (deviceCode != null) {
@@ -570,13 +648,7 @@ fun SettingsOverlay(
                                 Text(oauthStatus, color = AccentCyan, fontSize = 11.sp)
                             }
 
-                            OutlinedButton(
-                                onClick = { showAuthHelpDialog = true },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(Icons.AutoMirrored.Filled.HelpOutline, null, modifier = Modifier.size(15.dp))
-                                Text("  Como configurar GitHub OAuth & Google GMS?", fontSize = 11.5.sp)
-                            }
+
                         }
                     }
 

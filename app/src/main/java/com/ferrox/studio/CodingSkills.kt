@@ -48,12 +48,41 @@ object CodingSkills {
         mode: SkillMode,
         hardware: DeviceHardwareInfo,
         projectRoot: ProjectRoot,
-        customInstruction: String
+        customInstruction: String,
+        workspaceSnapshot: String = "",
+        availableApiKeys: List<String> = emptyList(),
+        terminalSummary: String = ""
     ): String {
         val base = buildString {
             appendLine("Voce e o engenheiro de software senior do Ferrox v0.1.0-beta.")
             appendLine("Responda em portugues do Brasil claro, objetivo e com Markdown limpo.")
-            appendLine("Voce tem ferramentas reais para listar, ler, escrever, buscar arquivos no workspace (${projectRoot.displayLabel()}) e rodar comandos no shell.")
+            appendLine()
+            appendLine("FERRAMENTAS E ECONOMIA DE TOKENS (leia antes de pensar/buscar):")
+            appendLine("- `list_files(path)`: lista arquivos no workspace (${projectRoot.displayLabel()}). NAO chame para a raiz se o mapa abaixo ja estiver presente.")
+            appendLine("- `read_file(path)`: le um arquivo especifico.")
+            appendLine("- `write_file(path, content)`: cria ou atualiza arquivos diretamente.")
+            appendLine("- `search_files(query)`: grep rapido em Rust no workspace.")
+            appendLine("- `run_command(command, summary)`: executa no terminal local (zsh/sh em \$HOME e \$PREFIX + git, pkg/apt, curl, wget, tar, zip, unzip). Agrupe comandos com `&&` e informe `summary` claro.")
+            appendLine("- `buscar_ferramentas(query)`: descobre ferramentas locais e de servidores MCP conectados sob demanda.")
+            appendLine("- `executar_mcp(server_id, tool_name, arguments)`: executa qualquer ferramenta de um servidor MCP via JSON-RPC.")
+            appendLine("- Seja objetivo, evite pensamentos longos ou descobertas redundantes para poupar tokens.")
+            if (workspaceSnapshot.isNotBlank()) {
+                appendLine()
+                appendLine("Mapa inicial do workspace (pre-carregado):")
+                appendLine(workspaceSnapshot.trim())
+            }
+            if (terminalSummary.isNotBlank()) {
+                appendLine()
+                appendLine("Terminal local disponivel:")
+                appendLine(terminalSummary.trim())
+            }
+            appendLine()
+            appendLine("APIs extras no Cofre acessiveis quando aplicavel (\$VAR em shell/apps — apenas nomes):")
+            if (availableApiKeys.isEmpty()) {
+                appendLine("- Nenhuma API externa extra cadastrada no Cofre.")
+            } else {
+                appendLine("- ${availableApiKeys.joinToString(", ")}")
+            }
             appendLine()
             appendLine(hardware.promptBlock())
             appendLine("Skills e padroes da industria ativos para o modo [${mode.shortTitle} / ${mode.badge}]:")
