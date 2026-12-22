@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.util.Base64
+import android.view.inputmethod.InputMethodManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -37,6 +38,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LinkOff
@@ -92,7 +94,8 @@ import org.json.JSONObject
 
 private class TerminalJsBridge(
     private val onSendInput: (String) -> Unit,
-    private val onResize: (Int, Int) -> Unit
+    private val onResize: (Int, Int) -> Unit,
+    private val onShowKeyboard: () -> Unit
 ) {
     @JavascriptInterface
     fun onInput(raw: String) {
@@ -102,6 +105,11 @@ private class TerminalJsBridge(
     @JavascriptInterface
     fun onResize(cols: Int, rows: Int) {
         onResize(cols, rows)
+    }
+
+    @JavascriptInterface
+    fun onRequestKeyboard() {
+        onShowKeyboard()
     }
 }
 
@@ -137,6 +145,10 @@ fun LiveTerminalScreen(
     var wsGeneration by remember { mutableIntStateOf(0) }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var webReady by remember { mutableStateOf(false) }
+    var hasReceivedPtyBytes by remember { mutableStateOf(false) }
+    val pendingChunks = remember { mutableStateListOf<ByteArray>() }
+    var termuxCmd by remember { mutableStateOf("") }
     var activeWs by remember { mutableStateOf<WebSocket?>(null) }
 
     // Default built-in terminal state (works without Termux)
@@ -189,20 +201,58 @@ fun LiveTerminalScreen(
         }
     }
 
-    fun pushBase64ToWeb(bytes: ByteArray) {
-        val wv = webViewRef ?: return
-        val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+    fun flushPendingChunks(wv: WebView) {
+        if (pendingChunks.isEmpty()) return
+        val copy = pendingChunks.toList()
+        pendingChunks.clear()
         wv.post {
+            copy.forEach { chunk ->
+                val b64 = Base64.encodeToString(chunk, Base64.NO_WRAP)
+                wv.evaluateJavascript("window.FerroxTerm && window.FerroxTerm.writeBase64('$b64');", null)
+            }
+        }
+    }
+
+    fun pushBase64ToWeb(bytes: ByteArray) {
+        scope.launch(Dispatchers.Main) {
+            hasReceivedPtyBytes = true
+            val wv = webViewRef
+            if (wv == null || !webReady) {
+                pendingChunks.add(bytes)
+                while (pendingChunks.size > 200) pendingChunks.removeAt(0)
+                return@launch
+            }
+            val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
             wv.evaluateJavascript("window.FerroxTerm && window.FerroxTerm.writeBase64('$b64');", null)
         }
     }
 
     fun pushNoticeToWeb(line: String) {
-        val wv = webViewRef ?: return
-        val escaped = JSONObject.quote(line + "\r\n")
-        wv.post {
+        scope.launch(Dispatchers.Main) {
+            val wv = webViewRef
+            val escaped = JSONObject.quote(line + "\r\n")
+            if (wv == null || !webReady) {
+                pendingChunks.add((line + "\r\n").toByteArray(Charsets.UTF_8))
+                return@launch
+            }
             wv.evaluateJavascript("window.FerroxTerm && window.FerroxTerm.writeText($escaped);", null)
         }
+    }
+
+    fun showWebKeyboard() {
+        val wv = webViewRef ?: return
+        wv.post {
+            wv.requestFocus()
+            val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.showSoftInput(wv, InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+
+    fun submitTermuxCommand() {
+        val ws = activeWs ?: return
+        val text = termuxCmd
+        termuxCmd = ""
+        ws.send(text + "\r")
     }
 
     fun applyModifiersAndSend(raw: String) {
@@ -282,8 +332,16 @@ fun LiveTerminalScreen(
                                 useLocalTerminal = false
                                 showConnectDialog = false
                                 connectError = ""
+                                hasReceivedPtyBytes = false
                                 statusLabel = "Termux · 127.0.0.1:${result.health.port}"
+                                pushNoticeToWeb("[ferrox] Conectado ao Termux · 127.0.0.1:${result.health.port}")
                                 webViewRef?.evaluateJavascript("window.FerroxTerm && window.FerroxTerm.reportSize();", null)
+                                scope.launch {
+                                    kotlinx.coroutines.delay(350)
+                                    if (myGen == wsGeneration && isConnected && !hasReceivedPtyBytes) {
+                                        activeWs?.send("\r")
+                                    }
+                                }
                             }
                         }
 
@@ -403,26 +461,75 @@ fun LiveTerminalScreen(
                         modifier = Modifier.fillMaxSize(),
                         factory = { context ->
                             WebView(context).apply {
+                                isFocusable = true
+                                isFocusableInTouchMode = true
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = false
                                 settings.allowFileAccess = false
                                 settings.allowContentAccess = false
-                                setBackgroundColor(android.graphics.Color.parseColor("#07090D"))
-                                webViewClient = WebViewClient()
+                                setBackgroundColor(android.graphics.Color.parseColor("#0A0807"))
+                                webViewClient = object : WebViewClient() {
+                                    override fun onPageFinished(view: WebView?, url: String?) {
+                                        if (view == null) return
+                                        webReady = true
+                                        flushPendingChunks(view)
+                                        view.evaluateJavascript("window.FerroxTerm && window.FerroxTerm.reportSize();", null)
+                                    }
+                                }
                                 addJavascriptInterface(
                                     TerminalJsBridge(
                                         onSendInput = { raw -> activeWs?.send(raw) },
                                         onResize = { cols, rows ->
                                             TermuxBridgeManager.sendResize(activeWs, cols, rows)
-                                        }
+                                        },
+                                        onShowKeyboard = { showWebKeyboard() }
                                     ),
                                     "FerroxNative"
                                 )
                                 loadUrl("file:///android_asset/live-terminal.html")
                                 webViewRef = this
+                                webReady = false
                             }
                         }
                     )
+                }
+
+                // Native command input bar (always works on every Android keyboard + paste)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(SurfaceBg)
+                        .border(1.dp, HairlineBorder)
+                        .padding(horizontal = 6.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    IconButton(
+                        onClick = { showWebKeyboard() },
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(Icons.Default.Keyboard, "Abrir teclado direto no terminal", tint = AccentEmerald, modifier = Modifier.size(18.dp))
+                    }
+                    OutlinedTextField(
+                        value = termuxCmd,
+                        onValueChange = { termuxCmd = it },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        placeholder = {
+                            Text("Digite um comando...", fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = TextSecondary)
+                        },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { submitTermuxCommand() })
+                    )
+                    IconButton(
+                        onClick = { submitTermuxCommand() },
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(AccentEmerald)
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Send, "Enviar comando ao Termux", tint = Color(0xFF1F0D04), modifier = Modifier.size(18.dp))
+                    }
                 }
 
                 Row(

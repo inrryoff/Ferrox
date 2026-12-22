@@ -1,39 +1,45 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<title>Ferrox Terminal</title>
 <style>
-  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body {
-    margin: 0; padding: 0; height: 100%; width: 100%;
-    background: #07090d; color: #e2e8f0;
+    width: 100%; height: 100%;
+    background: #0A0807;
+    color: #F8F4F0;
     font-family: ui-monospace, "Cascadia Code", "JetBrains Mono", Menlo, monospace;
     overflow: hidden;
   }
   #wrap {
     position: relative; width: 100%; height: 100%;
     overflow-y: auto; overflow-x: hidden;
-    padding: 8px 10px 28px 10px;
-    font-size: 13px; line-height: 1.35;
+    padding: 8px 10px 32px 10px;
+    font-size: 13px; line-height: 1.38;
     white-space: pre-wrap; word-break: break-all;
+    -webkit-tap-highlight-color: transparent;
   }
-  #screen { min-height: 100%; }
+  #screen { min-height: 1em; }
   #cursor {
     display: inline-block; width: 8px; height: 1.15em;
-    background: #10b981; vertical-align: text-bottom;
+    background: #F97316; vertical-align: text-bottom;
     animation: blink 1s step-end infinite;
   }
   @keyframes blink { 50% { opacity: 0.15; } }
   #kb {
-    position: fixed; left: -9999px; top: 0;
-    width: 1px; height: 1px; opacity: 0;
+    position: fixed; left: 0; bottom: 0;
+    width: 2px; height: 2px;
+    opacity: 0.01; border: 0; padding: 0;
+    background: transparent; color: transparent;
+    caret-color: transparent;
   }
 </style>
 </head>
 <body>
 <div id="wrap" tabindex="0"><span id="screen"></span><span id="cursor"></span></div>
-<textarea id="kb" autocapitalize="none" autocorrect="off" autocomplete="off" spellcheck="false"></textarea>
+<textarea id="kb" inputmode="text" autocapitalize="none" autocorrect="off" autocomplete="off" spellcheck="false" enterkeyhint="send"></textarea>
 <script>
 (function () {
   var wrap = document.getElementById('wrap');
@@ -41,8 +47,8 @@
   var kb = document.getElementById('kb');
 
   var ANSI_16 = [
-    '#0f172a','#ef4444','#10b981','#f59e0b','#3b82f6','#a855f7','#06b6d4','#e2e8f0',
-    '#475569','#f87171','#34d399','#fbbf24','#60a5fa','#c084fc','#22d3ee','#f8fafc'
+    '#140F0C','#EF4444','#F97316','#FACC15','#3B82F6','#A855F7','#FB923C','#E7DDD6',
+    '#7A6659','#F87171','#FB923C','#FDE047','#60A5FA','#C084FC','#FDBA74','#F8F4F0'
   ];
 
   var fg = null, bg = null, bold = false, dim = false, underline = false;
@@ -50,10 +56,9 @@
   var escBuf = '';
   var curSpan = null;
   var maxNodes = 4000;
-  var lineBuf = '';
 
   function xterm256(n) {
-    if (n < 16) return ANSI_16[n] || '#e2e8f0';
+    if (n < 16) return ANSI_16[n] || '#F8F4F0';
     if (n < 232) {
       var idx = n - 16;
       var r = Math.floor(idx / 36);
@@ -164,10 +169,11 @@
           flushText(out); out = '';
           eraseLastChar();
         } else if (code === 13) {
-          // Ignore lone CR unless followed by newline; handle progress redraw simply
           if (i + 1 < data.length && data.charCodeAt(i + 1) === 10) {
             continue;
           }
+          flushText(out); out = '';
+          eraseLastLine();
         } else if (code === 7) {
           // Bell
         } else {
@@ -182,7 +188,6 @@
           if (ch === 'm') applySgr(escBuf);
           else if (ch === 'J' && (escBuf === '2' || escBuf === '3')) clearScreen();
           else if (ch === 'K' && (escBuf === '' || escBuf === '2')) eraseLastLine();
-          else if (ch === 'H' && escBuf === '') { /* cursor home ignored in stream mode */ }
           escState = 0; escBuf = '';
         } else {
           escBuf += ch;
@@ -215,9 +220,15 @@
     }
   }
 
-  wrap.addEventListener('click', function () {
-    kb.focus();
-  });
+  function focusKb() {
+    try { kb.focus({ preventScroll: true }); } catch (e) { kb.focus(); }
+    if (window.FerroxNative && window.FerroxNative.onRequestKeyboard) {
+      window.FerroxNative.onRequestKeyboard();
+    }
+  }
+
+  wrap.addEventListener('click', focusKb);
+  wrap.addEventListener('touchend', focusKb);
 
   kb.addEventListener('keydown', function (e) {
     if (e.key === 'Enter') { e.preventDefault(); sendInput('\r'); kb.value = ''; }
@@ -230,9 +241,21 @@
     else if (e.key === 'ArrowLeft') { e.preventDefault(); sendInput('\x1b[D'); }
   });
 
-  kb.addEventListener('input', function () {
+  kb.addEventListener('input', function (e) {
+    var t = e && e.inputType ? e.inputType : '';
+    if (t === 'deleteContentBackward') {
+      sendInput('\x7f');
+      kb.value = '';
+      return;
+    }
+    if (t === 'insertLineBreak' || t === 'insertParagraph') {
+      sendInput('\r');
+      kb.value = '';
+      return;
+    }
     if (kb.value) {
-      sendInput(kb.value);
+      var val = kb.value.replace(/\r?\n/g, '\r');
+      sendInput(val);
       kb.value = '';
     }
   });
@@ -252,7 +275,7 @@
     },
     writeText: function (txt) { writeChunk(txt); },
     clear: clearScreen,
-    focus: function () { kb.focus(); },
+    focus: focusKb,
     reportSize: reportSize
   };
 })();
