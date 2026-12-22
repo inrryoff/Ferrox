@@ -1,21 +1,16 @@
 package com.ferrox.studio.ui
 
-import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.util.Base64
-import android.view.inputmethod.InputMethodManager
-import android.webkit.JavascriptInterface
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -27,7 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,7 +33,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.CleaningServices
-import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LinkOff
@@ -72,19 +66,22 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import com.ferrox.studio.NativeCore
 import com.ferrox.studio.SecurityVault
 import com.ferrox.studio.TermuxBridgeManager
 import com.ferrox.studio.TermuxConnectStatus
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -92,34 +89,240 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import org.json.JSONObject
 
-private class TerminalJsBridge(
-    private val onSendInput: (String) -> Unit,
-    private val onResize: (Int, Int) -> Unit,
-    private val onShowKeyboard: () -> Unit
-) {
-    @JavascriptInterface
-    fun onInput(raw: String) {
-        onSendInput(raw)
-    }
-
-    @JavascriptInterface
-    fun onResize(cols: Int, rows: Int) {
-        onResize(cols, rows)
-    }
-
-    @JavascriptInterface
-    fun onRequestKeyboard() {
-        onShowKeyboard()
-    }
-}
-
 private data class LocalTermLine(
     val text: String,
     val isCommand: Boolean = false,
     val isError: Boolean = false
 )
 
-@SuppressLint("SetJavaScriptEnabled")
+/**
+ * Pure Jetpack Compose ANSI/VT100 terminal buffer.
+ * Zero WebView / JS bridge / R8 issues — renders every byte from the Termux PTY directly.
+ */
+private class AnsiTerminalBuffer(private val maxLines: Int = 800) {
+    private val ansi16 = arrayOf(
+        Color(0xFF140F0C), Color(0xFFEF4444), Color(0xFFF97316), Color(0xFFFACC15),
+        Color(0xFF3B82F6), Color(0xFFA855F7), Color(0xFFFB923C), Color(0xFFE7DDD6),
+        Color(0xFF7A6659), Color(0xFFF87171), Color(0xFFFB923C), Color(0xFFFDE047),
+        Color(0xFF60A5FA), Color(0xFFC084FC), Color(0xFFFDBA74), Color(0xFFF8F4F0)
+    )
+
+    private var fg: Color? = null
+    private var bg: Color? = null
+    private var bold: Boolean = false
+    private var underline: Boolean = false
+
+    private var escState: Int = 0 // 0=normal, 1=ESC, 2=CSI, 3=OSC
+    private val escBuf = StringBuilder()
+    private val completedLines = mutableListOf<AnnotatedString>()
+
+    private fun currentStyle(): SpanStyle = SpanStyle(
+        color = fg ?: Color(0xFFF8F4F0),
+        background = bg ?: Color.Transparent,
+        fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
+        textDecoration = if (underline) TextDecoration.Underline else TextDecoration.None
+    )
+
+    private fun xterm256(n: Int): Color {
+        if (n in 0..15) return ansi16[n]
+        if (n in 16..231) {
+            val idx = n - 16
+            val r = idx / 36
+            val g = (idx % 36) / 6
+            val b = idx % 6
+            val conv = { v: Int -> if (v == 0) 0 else 55 + v * 40 }
+            return Color(conv(r), conv(g), conv(b))
+        }
+        if (n in 232..255) {
+            val gray = 8 + (n - 232) * 10
+            return Color(gray, gray, gray)
+        }
+        return Color(0xFFF8F4F0)
+    }
+
+    private fun applySgr(paramsRaw: String) {
+        val parts = if (paramsRaw.isEmpty()) listOf(0)
+        else paramsRaw.split(';').map { it.toIntOrNull() ?: 0 }
+        var i = 0
+        while (i < parts.size) {
+            val p = parts[i]
+            when {
+                p == 0 -> {
+                    fg = null
+                    bg = null
+                    bold = false
+                    underline = false
+                }
+                p == 1 -> bold = true
+                p == 4 -> underline = true
+                p == 22 -> bold = false
+                p == 24 -> underline = false
+                p in 30..37 -> fg = ansi16[p - 30]
+                p == 39 -> fg = null
+                p in 40..47 -> bg = ansi16[p - 40]
+                p == 49 -> bg = null
+                p in 90..97 -> fg = ansi16[p - 90 + 8]
+                p in 100..107 -> bg = ansi16[p - 100 + 8]
+                p == 38 && i + 2 < parts.size && parts[i + 1] == 5 -> {
+                    fg = xterm256(parts[i + 2])
+                    i += 2
+                }
+                p == 48 && i + 2 < parts.size && parts[i + 1] == 5 -> {
+                    bg = xterm256(parts[i + 2])
+                    i += 2
+                }
+                p == 38 && i + 4 < parts.size && parts[i + 1] == 2 -> {
+                    fg = Color(
+                        parts[i + 2].coerceIn(0, 255),
+                        parts[i + 3].coerceIn(0, 255),
+                        parts[i + 4].coerceIn(0, 255)
+                    )
+                    i += 4
+                }
+                p == 48 && i + 4 < parts.size && parts[i + 1] == 2 -> {
+                    bg = Color(
+                        parts[i + 2].coerceIn(0, 255),
+                        parts[i + 3].coerceIn(0, 255),
+                        parts[i + 4].coerceIn(0, 255)
+                    )
+                    i += 4
+                }
+            }
+            i += 1
+        }
+    }
+
+    private var lineText = AnnotatedString("")
+    private var pendingRun = StringBuilder()
+
+    private fun flushRun() {
+        if (pendingRun.isEmpty()) return
+        val style = currentStyle()
+        val add = AnnotatedString(pendingRun.toString(), style)
+        lineText = AnnotatedString.Builder().apply {
+            append(lineText)
+            append(add)
+        }.toAnnotatedString()
+        pendingRun.setLength(0)
+    }
+
+    private fun commitNewLine() {
+        flushRun()
+        completedLines.add(lineText)
+        if (completedLines.size > maxLines) {
+            completedLines.removeAt(0)
+        }
+        lineText = AnnotatedString("")
+    }
+
+    private fun clearCurrentLine() {
+        pendingRun.setLength(0)
+        lineText = AnnotatedString("")
+    }
+
+    private fun backspace() {
+        if (pendingRun.isNotEmpty()) {
+            pendingRun.deleteCharAt(pendingRun.length - 1)
+        } else if (lineText.isNotEmpty()) {
+            lineText = lineText.subSequence(0, lineText.length - 1)
+        }
+    }
+
+    fun clear() {
+        pendingRun.setLength(0)
+        lineText = AnnotatedString("")
+        completedLines.clear()
+        fg = null
+        bg = null
+        bold = false
+        underline = false
+        escState = 0
+        escBuf.setLength(0)
+    }
+
+    fun append(chunk: String) {
+        var i = 0
+        val n = chunk.length
+        while (i < n) {
+            val ch = chunk[i]
+            val code = ch.code
+            when (escState) {
+                0 -> {
+                    when {
+                        code == 27 -> {
+                            flushRun()
+                            escState = 1
+                            escBuf.setLength(0)
+                        }
+                        code == 10 -> { // LF
+                            commitNewLine()
+                        }
+                        code == 13 -> { // CR
+                            if (i + 1 < n && chunk[i + 1].code == 10) {
+                                // CRLF handled by next char
+                            } else {
+                                clearCurrentLine()
+                            }
+                        }
+                        code == 8 -> { // BS
+                            backspace()
+                        }
+                        code == 7 -> { // BEL
+                        }
+                        code >= 32 || ch == '\t' -> {
+                            pendingRun.append(if (ch == '\t') "    " else ch.toString())
+                        }
+                    }
+                }
+                1 -> {
+                    when (ch) {
+                        '[' -> {
+                            escState = 2
+                            escBuf.setLength(0)
+                        }
+                        ']' -> {
+                            escState = 3
+                            escBuf.setLength(0)
+                        }
+                        else -> escState = 0
+                    }
+                }
+                2 -> {
+                    if (code in 0x40..0x7e) {
+                        val params = escBuf.toString()
+                        when (ch) {
+                            'm' -> applySgr(params)
+                            'J' -> if (params == "2" || params == "3") clear()
+                            'K' -> if (params.isEmpty() || params == "2") clearCurrentLine()
+                        }
+                        escState = 0
+                        escBuf.setLength(0)
+                    } else {
+                        escBuf.append(ch)
+                    }
+                }
+                3 -> {
+                    if (code == 7 || (ch == '\\' && escBuf.isNotEmpty() && escBuf.last() == '\u001b')) {
+                        escState = 0
+                        escBuf.setLength(0)
+                    } else {
+                        escBuf.append(ch)
+                    }
+                }
+            }
+            i += 1
+        }
+        flushRun()
+    }
+
+    fun snapshot(): List<AnnotatedString> {
+        val out = ArrayList<AnnotatedString>(completedLines.size + 1)
+        out.addAll(completedLines)
+        out.add(lineText)
+        return out
+    }
+}
+
 @Composable
 fun LiveTerminalScreen(
     vault: SecurityVault,
@@ -136,32 +339,63 @@ fun LiveTerminalScreen(
     var isConnected by remember { mutableStateOf(false) }
     var isConnecting by remember { mutableStateOf(false) }
     var useLocalTerminal by remember { mutableStateOf(false) }
-    var showConnectDialog by remember { mutableStateOf(false) }
+    var termuxMissing by remember { mutableStateOf(false) }
     var connectError by remember { mutableStateOf("") }
-    var termuxMissing by remember { mutableStateOf(!TermuxBridgeManager.isTermuxInstalled(ctx)) }
+    var showConnectDialog by remember { mutableStateOf(false) }
     var ctrlArmed by remember { mutableStateOf(false) }
     var altArmed by remember { mutableStateOf(false) }
     var connectTrigger by remember { mutableIntStateOf(0) }
     var wsGeneration by remember { mutableIntStateOf(0) }
 
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var webReady by remember { mutableStateOf(false) }
-    var hasReceivedPtyBytes by remember { mutableStateOf(false) }
-    val pendingChunks = remember { mutableStateListOf<ByteArray>() }
-    var termuxCmd by remember { mutableStateOf("") }
     var activeWs by remember { mutableStateOf<WebSocket?>(null) }
+    var hasReceivedPtyBytes by remember { mutableStateOf(false) }
 
-    // Default built-in terminal state (works without Termux)
-    var localCwd by remember { mutableStateOf("") }
-    var localCmd by remember { mutableStateOf("") }
-    var localBusy by remember { mutableStateOf(false) }
+    // Native Termux terminal output state (100% Compose — zero WebView!)
+    val termBuffer = remember { AnsiTerminalBuffer(maxLines = 800) }
+    val termLines = remember { mutableStateListOf<AnnotatedString>() }
+    val termListState = rememberLazyListState()
+    var termuxCmd by remember { mutableStateOf("") }
+    var lastCols by remember { mutableIntStateOf(0) }
+    var lastRows by remember { mutableIntStateOf(0) }
+
+    // Local built-in terminal state (when not connected to Termux)
     val localLogs = remember {
         mutableStateListOf(
             LocalTermLine("Terminal padrao do Ferrox pronto."),
-            LocalTermLine("Ferramentas: shell, git, tar, zip, unzip, gzip, diff, sha256sum, grep, find, curl, wget.")
+            LocalTermLine("Ferramentas locais: shell, git, tar, zip, unzip, gzip, gunzip, diff, sha256sum, grep, find, curl, wget.")
         )
     }
+    var localCmd by remember { mutableStateOf("") }
+    var localCwd by remember { mutableStateOf("") }
+    var localBusy by remember { mutableStateOf(false) }
     val localListState = rememberLazyListState()
+
+    fun refreshTermLines() {
+        val snap = termBuffer.snapshot()
+        termLines.clear()
+        termLines.addAll(snap)
+    }
+
+    fun appendTermText(raw: String) {
+        scope.launch(Dispatchers.Main) {
+            termBuffer.append(raw)
+            refreshTermLines()
+        }
+    }
+
+    fun appendTermNotice(line: String, isError: Boolean = false) {
+        scope.launch(Dispatchers.Main) {
+            val code = if (isError) "31" else "33"
+            termBuffer.append("\u001b[${code}m$line\u001b[0m\r\n")
+            refreshTermLines()
+        }
+    }
+
+    LaunchedEffect(termLines.size) {
+        if (termLines.isNotEmpty()) {
+            termListState.animateScrollToItem(termLines.lastIndex)
+        }
+    }
 
     LaunchedEffect(localLogs.size) {
         if (localLogs.isNotEmpty()) {
@@ -201,62 +435,25 @@ fun LiveTerminalScreen(
         }
     }
 
-    fun flushPendingChunks(wv: WebView) {
-        if (pendingChunks.isEmpty()) return
-        val copy = pendingChunks.toList()
-        pendingChunks.clear()
-        wv.post {
-            copy.forEach { chunk ->
-                val b64 = Base64.encodeToString(chunk, Base64.NO_WRAP)
-                wv.evaluateJavascript("window.FerroxTerm && window.FerroxTerm.writeBase64('$b64');", null)
-            }
+    fun sendToTermux(raw: String) {
+        val ws = activeWs
+        if (ws == null) {
+            appendTermNotice("[ferrox] Sem conexao ativa com o Termux. Toque em Reconectar.", isError = true)
+            return
         }
-    }
-
-    fun pushBase64ToWeb(bytes: ByteArray) {
-        scope.launch(Dispatchers.Main) {
-            hasReceivedPtyBytes = true
-            val wv = webViewRef
-            if (wv == null || !webReady) {
-                pendingChunks.add(bytes)
-                while (pendingChunks.size > 200) pendingChunks.removeAt(0)
-                return@launch
-            }
-            val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-            wv.evaluateJavascript("window.FerroxTerm && window.FerroxTerm.writeBase64('$b64');", null)
-        }
-    }
-
-    fun pushNoticeToWeb(line: String) {
-        scope.launch(Dispatchers.Main) {
-            val wv = webViewRef
-            val escaped = JSONObject.quote(line + "\r\n")
-            if (wv == null || !webReady) {
-                pendingChunks.add((line + "\r\n").toByteArray(Charsets.UTF_8))
-                return@launch
-            }
-            wv.evaluateJavascript("window.FerroxTerm && window.FerroxTerm.writeText($escaped);", null)
-        }
-    }
-
-    fun showWebKeyboard() {
-        val wv = webViewRef ?: return
-        wv.post {
-            wv.requestFocus()
-            val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-            imm?.showSoftInput(wv, InputMethodManager.SHOW_IMPLICIT)
+        val sent = ws.send(raw)
+        if (!sent) {
+            appendTermNotice("[ferrox] Falha ao enviar dados ao Termux. Toque em Reconectar.", isError = true)
         }
     }
 
     fun submitTermuxCommand() {
-        val ws = activeWs ?: return
         val text = termuxCmd
         termuxCmd = ""
-        ws.send(text + "\r")
+        sendToTermux(text + "\r")
     }
 
     fun applyModifiersAndSend(raw: String) {
-        val ws = activeWs ?: return
         var out = raw
         if (ctrlArmed && raw.length == 1) {
             val c = raw[0].lowercaseChar()
@@ -269,10 +466,11 @@ fun LiveTerminalScreen(
             out = "\u001b$out"
             altArmed = false
         }
-        ws.send(out)
+        sendToTermux(out)
     }
 
     fun disconnectTermux() {
+        wsGeneration += 1
         activeWs?.close(1000, "user disconnected")
         activeWs = null
         isConnected = false
@@ -280,9 +478,8 @@ fun LiveTerminalScreen(
         statusLabel = "Desconectado"
     }
 
-    // Attempt silent auto-connect ONLY when token is already saved in the vault
     LaunchedEffect(Unit) {
-        if (TermuxBridgeManager.getToken(vault).isNotBlank() && TermuxBridgeManager.isTermuxInstalled(ctx)) {
+        if (TermuxBridgeManager.getToken(vault).isNotBlank()) {
             connectTrigger += 1
         }
     }
@@ -334,12 +531,15 @@ fun LiveTerminalScreen(
                                 connectError = ""
                                 hasReceivedPtyBytes = false
                                 statusLabel = "Termux · 127.0.0.1:${result.health.port}"
-                                pushNoticeToWeb("[ferrox] Conectado ao Termux · 127.0.0.1:${result.health.port}")
-                                webViewRef?.evaluateJavascript("window.FerroxTerm && window.FerroxTerm.reportSize();", null)
+                                termBuffer.clear()
+                                appendTermNotice("[ferrox] Conectado ao Termux · 127.0.0.1:${result.health.port}")
+                                if (lastCols >= 20 && lastRows >= 6) {
+                                    TermuxBridgeManager.sendResize(webSocket, lastCols, lastRows)
+                                }
                                 scope.launch {
-                                    kotlinx.coroutines.delay(350)
+                                    delay(400)
                                     if (myGen == wsGeneration && isConnected && !hasReceivedPtyBytes) {
-                                        activeWs?.send("\r")
+                                        webSocket.send("\r")
                                     }
                                 }
                             }
@@ -347,12 +547,15 @@ fun LiveTerminalScreen(
 
                         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                             if (myGen != wsGeneration) return
-                            pushBase64ToWeb(bytes.toByteArray())
+                            hasReceivedPtyBytes = true
+                            val decoded = bytes.toByteArray().toString(Charsets.UTF_8)
+                            appendTermText(decoded)
                         }
 
                         override fun onMessage(webSocket: WebSocket, text: String) {
                             if (myGen != wsGeneration) return
-                            pushBase64ToWeb(text.toByteArray(Charsets.UTF_8))
+                            hasReceivedPtyBytes = true
+                            appendTermText(text)
                         }
 
                         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -370,7 +573,7 @@ fun LiveTerminalScreen(
                                         code?.let { "HTTP $it" },
                                         t.message?.takeIf { it.isNotBlank() } ?: t::class.java.simpleName
                                     ).joinToString(" · ").ifBlank { "sem resposta" }
-                                    pushNoticeToWeb("[ferrox] Conexao encerrada: $detail")
+                                    appendTermNotice("[ferrox] Conexao encerrada: $detail", isError = true)
                                     connectError = "Falha ao conectar ao Termux ($detail)."
                                 }
                             }
@@ -382,6 +585,7 @@ fun LiveTerminalScreen(
                                 isConnected = false
                                 isConnecting = false
                                 statusLabel = "Desconectado"
+                                appendTermNotice("[ferrox] Sessao encerrada (codigo $code).")
                             }
                         }
                     }
@@ -393,13 +597,14 @@ fun LiveTerminalScreen(
 
     DisposableEffect(Unit) {
         onDispose {
+            wsGeneration += 1
             activeWs?.close(1000, "screen disposed")
             activeWs = null
         }
     }
 
     when {
-        // 1. CONNECTED LIVE TERMUX VIEW
+        // 1. CONNECTED TO EXTERNAL TERMUX LIVE TERMINAL (100% NATIVE COMPOSE ANSI VIEW)
         isConnected -> {
             Column(modifier = Modifier.fillMaxSize().background(CanvasBg)) {
                 Row(
@@ -413,7 +618,7 @@ fun LiveTerminalScreen(
                 ) {
                     Icon(
                         Icons.Default.Terminal,
-                        null,
+                        contentDescription = null,
                         tint = AccentEmerald,
                         modifier = Modifier.size(16.dp)
                     )
@@ -436,7 +641,8 @@ fun LiveTerminalScreen(
                     }
                     IconButton(
                         onClick = {
-                            webViewRef?.evaluateJavascript("window.FerroxTerm && window.FerroxTerm.clear();", null)
+                            termBuffer.clear()
+                            refreshTermLines()
                         },
                         modifier = Modifier.size(40.dp)
                     ) {
@@ -456,42 +662,41 @@ fun LiveTerminalScreen(
                     }
                 }
 
-                Box(modifier = Modifier.weight(1f).fillMaxWidth().background(CanvasBg)) {
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = { context ->
-                            WebView(context).apply {
-                                isFocusable = true
-                                isFocusableInTouchMode = true
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = false
-                                settings.allowFileAccess = false
-                                settings.allowContentAccess = false
-                                setBackgroundColor(android.graphics.Color.parseColor("#0A0807"))
-                                webViewClient = object : WebViewClient() {
-                                    override fun onPageFinished(view: WebView?, url: String?) {
-                                        if (view == null) return
-                                        webReady = true
-                                        flushPendingChunks(view)
-                                        view.evaluateJavascript("window.FerroxTerm && window.FerroxTerm.reportSize();", null)
-                                    }
-                                }
-                                addJavascriptInterface(
-                                    TerminalJsBridge(
-                                        onSendInput = { raw -> activeWs?.send(raw) },
-                                        onResize = { cols, rows ->
-                                            TermuxBridgeManager.sendResize(activeWs, cols, rows)
-                                        },
-                                        onShowKeyboard = { showWebKeyboard() }
-                                    ),
-                                    "FerroxNative"
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .background(CanvasBg)
+                ) {
+                    val cols = (maxWidth.value / 7.4f).toInt().coerceIn(24, 240)
+                    val rows = (maxHeight.value / 18f).toInt().coerceIn(8, 120)
+                    LaunchedEffect(cols, rows, activeWs) {
+                        lastCols = cols
+                        lastRows = rows
+                        TermuxBridgeManager.sendResize(activeWs, cols, rows)
+                    }
+
+                    SelectionContainer(modifier = Modifier.fillMaxSize()) {
+                        LazyColumn(
+                            state = termListState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                        ) {
+                            itemsIndexed(termLines) { idx, line ->
+                                val isLast = idx == termLines.lastIndex
+                                Text(
+                                    text = if (isLast && line.isEmpty()) AnnotatedString("▌", SpanStyle(color = AccentEmerald)) else line,
+                                    color = TextPrimary,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 17.sp,
+                                    modifier = Modifier.fillMaxWidth()
                                 )
-                                loadUrl("file:///android_asset/live-terminal.html")
-                                webViewRef = this
-                                webReady = false
                             }
                         }
-                    )
+                    }
                 }
 
                 // Native command input bar (always works on every Android keyboard + paste)
@@ -500,16 +705,10 @@ fun LiveTerminalScreen(
                         .fillMaxWidth()
                         .background(SurfaceBg)
                         .border(1.dp, HairlineBorder)
-                        .padding(horizontal = 6.dp, vertical = 5.dp),
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    IconButton(
-                        onClick = { showWebKeyboard() },
-                        modifier = Modifier.size(38.dp)
-                    ) {
-                        Icon(Icons.Default.Keyboard, "Abrir teclado direto no terminal", tint = AccentEmerald, modifier = Modifier.size(18.dp))
-                    }
                     OutlinedTextField(
                         value = termuxCmd,
                         onValueChange = { termuxCmd = it },
@@ -524,7 +723,7 @@ fun LiveTerminalScreen(
                     IconButton(
                         onClick = { submitTermuxCommand() },
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(44.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(AccentEmerald)
                     ) {
@@ -561,7 +760,7 @@ fun LiveTerminalScreen(
                             )
                         }
                     }
-
+                    ExtraKey("ENTER", "Enviar Enter") { applyModifiersAndSend("\r") }
                     ExtraKey("ESC", "Tecla Escape") { applyModifiersAndSend("\u001b") }
                     ExtraKey("TAB", "Tecla Tab") { applyModifiersAndSend("\t") }
                     ExtraKey("CTRL", if (ctrlArmed) "Control ativado" else "Ativar Control", active = ctrlArmed) { ctrlArmed = !ctrlArmed }
@@ -575,10 +774,12 @@ fun LiveTerminalScreen(
                     ExtraKey("|", "Pipe") { applyModifiersAndSend("|") }
                     ExtraKey("&&", "E comercial duplo") { applyModifiersAndSend("&& ") }
                     ExtraKey("^C", "Interromper comando Control C") { applyModifiersAndSend("\u0003") }
-                    ExtraKey("pkg") { applyModifiersAndSend("pkg ") }
-                    ExtraKey("git") { applyModifiersAndSend("git ") }
-                    ExtraKey("tar") { applyModifiersAndSend("tar ") }
-                    ExtraKey("cargo") { applyModifiersAndSend("cargo ") }
+                    ExtraKey("ls") { sendToTermux("ls -la\r") }
+                    ExtraKey("pwd") { sendToTermux("pwd\r") }
+                    ExtraKey("pkg") { termuxCmd += "pkg " }
+                    ExtraKey("git") { termuxCmd += "git " }
+                    ExtraKey("tar") { termuxCmd += "tar " }
+                    ExtraKey("cargo") { termuxCmd += "cargo " }
                 }
             }
         }
@@ -633,24 +834,23 @@ fun LiveTerminalScreen(
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    items(localLogs) { line ->
+                    itemsIndexed(localLogs) { _, entry ->
                         SelectionContainer {
                             Text(
-                                text = line.text,
+                                text = entry.text,
                                 color = when {
-                                    line.isCommand -> AccentEmerald
-                                    line.isError -> AccentAmber
+                                    entry.isCommand -> AccentEmerald
+                                    entry.isError -> DangerRed
                                     else -> TextPrimary
                                 },
                                 fontFamily = FontFamily.Monospace,
-                                fontSize = 11.5.sp,
+                                fontSize = 12.sp,
                                 lineHeight = 16.sp
                             )
                         }
                     }
                 }
 
-                // Quick built-in tool chips
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -658,24 +858,24 @@ fun LiveTerminalScreen(
                         .border(1.dp, HairlineBorder)
                         .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 6.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    listOf("ls -la", "git status", "git log", "tar", "zip", "unzip", "diff", "sha256sum", "clear").forEach { chip ->
+                    listOf("ls", "pwd", "git status", "tar", "zip", "unzip", "diff", "grep", "find", "curl", "clear").forEach { quick ->
                         TextButton(
                             onClick = {
-                                if (chip in listOf("ls -la", "git status", "git log", "clear")) {
-                                    runLocalCommand(chip)
+                                if (quick == "clear" || quick == "ls" || quick == "pwd" || quick == "git status") {
+                                    runLocalCommand(quick)
                                 } else {
-                                    localCmd = "$chip "
+                                    localCmd = "$quick "
                                 }
                             },
-                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 2.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 3.dp),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(ElevatedBg)
                                 .border(1.dp, HairlineBorder, RoundedCornerShape(6.dp))
                         ) {
-                            Text(chip, color = TextPrimary, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp)
+                            Text(quick, color = TextPrimary, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
                         }
                     }
                 }
@@ -684,6 +884,7 @@ fun LiveTerminalScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(SurfaceBg)
+                        .border(1.dp, HairlineBorder)
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -691,38 +892,33 @@ fun LiveTerminalScreen(
                     OutlinedTextField(
                         value = localCmd,
                         onValueChange = { localCmd = it },
-                        singleLine = true,
                         modifier = Modifier.weight(1f),
+                        singleLine = true,
                         placeholder = {
-                            Text("Digite um comando (ex: ls, git, tar, unzip, diff)...", fontSize = 11.5.sp)
+                            Text("Comando (shell, git, tar, zip, diff...)", fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = TextSecondary)
                         },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(onSend = { runLocalCommand(localCmd) })
                     )
                     IconButton(
-                        onClick = { runLocalCommand(localCmd) },
                         enabled = !localBusy && localCmd.isNotBlank(),
+                        onClick = { runLocalCommand(localCmd) },
                         modifier = Modifier
-                            .size(46.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (localCmd.isNotBlank() && !localBusy) AccentEmerald else ElevatedBg)
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (!localBusy && localCmd.isNotBlank()) AccentEmerald else ElevatedBg)
                     ) {
                         if (localBusy) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = AccentCyan)
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), color = AccentEmerald, strokeWidth = 2.dp)
                         } else {
-                            Icon(
-                                Icons.AutoMirrored.Filled.Send,
-                                contentDescription = "Executar comando",
-                                tint = if (localCmd.isNotBlank()) Color(0xFF052E1E) else TextSecondary,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Icon(Icons.AutoMirrored.Filled.Send, "Executar comando", tint = if (localCmd.isNotBlank()) Color(0xFF1F0D04) else TextSecondary, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
             }
         }
 
-        // 3. CLEAN DISCONNECTED LANDING (NO HIDDEN TERMINAL BEHIND)
+        // 3. DISCONNECTED CLEAN SCREEN — NO HIDDEN TERMINAL
         else -> {
             Box(
                 modifier = Modifier
@@ -734,34 +930,42 @@ fun LiveTerminalScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(18.dp))
                         .background(SurfaceBg)
-                        .border(1.dp, HairlineBorder, RoundedCornerShape(16.dp))
-                        .padding(horizontal = 20.dp, vertical = 28.dp),
+                        .border(1.dp, CardBorder, RoundedCornerShape(18.dp))
+                        .padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Box(
                         modifier = Modifier
                             .size(56.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(ElevatedBg)
-                            .border(1.dp, AccentEmerald.copy(alpha = 0.5f), RoundedCornerShape(14.dp)),
+                            .border(1.dp, HairlineBorder, RoundedCornerShape(14.dp)),
                         contentAlignment = Alignment.Center
                     ) {
                         if (isConnecting) {
-                            CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp, color = AccentEmerald)
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(26.dp),
+                                color = AccentEmerald,
+                                strokeWidth = 2.5.dp
+                            )
                         } else {
-                            Icon(Icons.Default.Terminal, null, tint = AccentEmerald, modifier = Modifier.size(28.dp))
+                            Icon(
+                                Icons.Default.Terminal,
+                                contentDescription = null,
+                                tint = AccentEmerald,
+                                modifier = Modifier.size(28.dp)
+                            )
                         }
                     }
 
                     Text(
-                        text = if (isConnecting) "Conectando ao Termux..." else "Conecte-se ao Termux",
+                        text = if (isConnecting) "Conectando..." else "Conecte-se ao Termux",
                         color = TextPrimary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 17.sp,
-                        textAlign = TextAlign.Center,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.semantics { heading() }
                     )
 
@@ -774,31 +978,28 @@ fun LiveTerminalScreen(
                         )
                     }
 
-                    Spacer(Modifier.height(4.dp))
-
                     Button(
-                        onClick = { showConnectDialog = true },
                         enabled = !isConnecting,
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald)
+                        onClick = { showConnectDialog = true },
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
                     ) {
-                        Icon(Icons.Default.Link, null, tint = Color(0xFF052E1E), modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.Link, null, tint = Color(0xFF1F0D04), modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text(
-                            "Conectar ao Termux",
-                            color = Color(0xFF052E1E),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.5.sp
-                        )
+                        Text("Conectar ao Termux", color = Color(0xFF1F0D04), fontWeight = FontWeight.SemiBold)
                     }
 
                     OutlinedButton(
                         onClick = { useLocalTerminal = true },
-                        modifier = Modifier.fillMaxWidth().height(46.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
                     ) {
                         Icon(Icons.Default.Terminal, null, tint = AccentCyan, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Usar terminal padrao", color = TextPrimary, fontSize = 13.sp)
+                        Text("Usar terminal padrao", color = TextPrimary, fontWeight = FontWeight.Medium)
                     }
                 }
             }
@@ -837,20 +1038,26 @@ private fun TermuxConnectDialog(
     hasToken: Boolean,
     termuxMissing: Boolean,
     errorText: String,
-    onConnect: (Int, String) -> Unit,
+    onConnect: (port: Int, token: String) -> Unit,
     onCopyScript: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val ctx = LocalContext.current
     var tokenDraft by remember { mutableStateOf("") }
-    var portDraft by remember(currentPort) { mutableStateOf(currentPort.toString()) }
-    var showAdvanced by remember { mutableStateOf(false) }
+    var portDraft by remember { mutableStateOf(currentPort.toString()) }
+    var showPort by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SurfaceBg,
         title = {
-            Text("Conectar ao Termux", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            Text(
+                "Conectar ao Termux",
+                color = TextPrimary,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.semantics { heading() }
+            )
         },
         text = {
             Column(
@@ -858,81 +1065,79 @@ private fun TermuxConnectDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (errorText.isNotBlank()) {
-                    Text(errorText, color = AccentAmber, fontSize = 11.5.sp)
+                    Text(errorText, color = AccentAmber, fontSize = 12.sp)
                 }
 
                 OutlinedTextField(
                     value = tokenDraft,
                     onValueChange = { tokenDraft = it },
+                    modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth(),
                     label = {
                         Text(
-                            if (hasToken) "Chave do Termux (salva — cole para trocar)" else "Chave do Termux",
+                            if (hasToken) "Nova chave (opcional)" else "Chave do Termux",
                             fontSize = 12.sp
                         )
-                    }
+                    },
+                    placeholder = { Text("Cole a chave aqui", fontSize = 12.sp) }
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                TextButton(
+                    onClick = { showPort = !showPort },
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
                 ) {
+                    Text(
+                        if (showPort) "Ocultar porta" else "Porta ($portDraft)",
+                        color = TextSecondary,
+                        fontSize = 11.sp
+                    )
+                }
+
+                if (showPort) {
+                    OutlinedTextField(
+                        value = portDraft,
+                        onValueChange = { portDraft = it.filter { ch -> ch.isDigit() } },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Porta local", fontSize = 12.sp) }
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(
                         onClick = onCopyScript,
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
                     ) {
                         Icon(Icons.Default.ContentCopy, null, tint = AccentCyan, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Copiar script", color = AccentCyan, fontSize = 11.5.sp)
+                        Text("Copiar script", color = AccentCyan, fontSize = 11.sp)
                     }
-                    Spacer(Modifier.weight(1f))
-                    TextButton(
-                        onClick = { showAdvanced = !showAdvanced },
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Text(if (showAdvanced) "Ocultar porta" else "Porta ($currentPort)", color = TextSecondary, fontSize = 11.sp)
-                    }
-                }
-
-                if (showAdvanced) {
-                    OutlinedTextField(
-                        value = portDraft,
-                        onValueChange = { portDraft = it.filter(Char::isDigit).take(5) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Porta local", fontSize = 11.sp) }
-                    )
-                }
-
-                if (termuxMissing) {
-                    OutlinedButton(
-                        onClick = {
-                            runCatching {
-                                ctx.startActivity(
-                                    Intent(Intent.ACTION_VIEW, Uri.parse("https://f-droid.org/packages/com.termux/"))
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                )
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Baixar Termux (F-Droid)", fontSize = 12.sp)
+                    if (termuxMissing) {
+                        TextButton(
+                            onClick = {
+                                runCatching {
+                                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://f-droid.org/packages/com.termux/")))
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text("Baixar Termux", color = AccentEmerald, fontSize = 11.sp)
+                        }
                     }
                 }
             }
         },
         confirmButton = {
             Button(
+                enabled = hasToken || tokenDraft.isNotBlank(),
                 onClick = {
                     val p = portDraft.toIntOrNull()?.coerceIn(1024, 65535) ?: TermuxBridgeManager.DEFAULT_PORT
                     onConnect(p, tokenDraft)
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald)
             ) {
-                Text("Conectar", color = Color(0xFF052E1E), fontWeight = FontWeight.Bold)
+                Text("Conectar", color = Color(0xFF1F0D04), fontWeight = FontWeight.SemiBold)
             }
         },
         dismissButton = {
