@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -38,6 +39,7 @@ sealed class TermuxConnectStatus {
     data class Online(val health: TermuxDaemonHealth) : TermuxConnectStatus()
     data object TermuxNotInstalled : TermuxConnectStatus()
     data class TokenMissing(val port: Int) : TermuxConnectStatus()
+    data class PermissionMissing(val port: Int) : TermuxConnectStatus()
     data class SetupRequired(val reason: String, val port: Int) : TermuxConnectStatus()
 }
 
@@ -45,6 +47,7 @@ object TermuxBridgeManager {
     const val DEFAULT_PORT = 8765
     const val VAULT_TOKEN_KEY = "TERMUX_DAEMON_TOKEN"
     const val PREFS_NAME = "ferrox_termux_bridge"
+    const val RUN_COMMAND_PERMISSION = "com.termux.permission.RUN_COMMAND"
     private const val TERMUX_PKG = "com.termux"
     private const val TERMUX_RUN_CMD_ACTION = "com.termux.RUN_COMMAND"
     private const val TERMUX_RUN_CMD_SERVICE = "com.termux.app.RunCommandService"
@@ -83,6 +86,13 @@ object TermuxBridgeManager {
     }
 
     fun getToken(vault: SecurityVault): String = vault.get(VAULT_TOKEN_KEY).replace(Regex("\\s+"), "")
+
+    fun hasRunCommandPermission(ctx: Context): Boolean {
+        return runCatching {
+            ContextCompat.checkSelfPermission(ctx, RUN_COMMAND_PERMISSION) ==
+                PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+    }
 
     fun isTermuxInstalled(ctx: Context): Boolean {
         return runCatching {
@@ -170,11 +180,18 @@ object TermuxBridgeManager {
             return TermuxConnectStatus.TermuxNotInstalled
         }
 
+        if (!hasRunCommandPermission(ctx)) {
+            return TermuxConnectStatus.PermissionMissing(port)
+        }
+
         val dispatch = startDaemonViaRunCommand(ctx, port)
         if (dispatch.isFailure) {
+            val err = dispatch.exceptionOrNull()
+            if (err is SecurityException || (err?.message?.contains("RUN_COMMAND", ignoreCase = true) == true)) {
+                return TermuxConnectStatus.PermissionMissing(port)
+            }
             return TermuxConnectStatus.SetupRequired(
-                reason = "Falha ao chamar Termux RUN_COMMAND (${dispatch.exceptionOrNull()?.message ?: "permissao negada"}). " +
-                    "Verifique se allow-external-apps = true esta ativo em ~/.termux/termux.properties.",
+                reason = "Nao foi possivel iniciar o daemon no Termux automaticamente. Ative allow-external-apps = true ou rode bash ~/.ferrox/start-daemon.sh no Termux.",
                 port = port
             )
         }
