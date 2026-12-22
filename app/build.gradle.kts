@@ -58,6 +58,9 @@ android {
         isCoreLibraryDesugaringEnabled = true
     }
 
+    androidResources {
+        localeFilters += listOf("pt", "en")
+    }
     buildFeatures {
         compose = true
         buildConfig = true

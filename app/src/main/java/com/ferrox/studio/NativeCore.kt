@@ -11,7 +11,9 @@ data class CoreResult(
     val cwd: String = "",
     val toolActions: List<String> = emptyList(),
     val traceLog: List<String> = emptyList(),
-    val previewHtml: String? = null
+    val previewHtml: String? = null,
+    val retryable: Boolean = false,
+    val modelUsed: String = ""
 )
 
 data class SearchHit(
@@ -186,14 +188,17 @@ object NativeCore {
                     cwd = obj.optString("cwd", ""),
                     toolActions = actions,
                     traceLog = traces,
-                    previewHtml = preview
+                    previewHtml = preview,
+                    modelUsed = obj.optString("modelUsed", "")
                 )
             } else {
                 CoreResult(
                     ok = false,
                     output = obj.optString("error", obj.optString("output", "Erro no motor nativo.")),
                     cwd = obj.optString("cwd", ""),
-                    traceLog = traces
+                    traceLog = traces,
+                    retryable = obj.optBoolean("retryable", false),
+                    modelUsed = obj.optString("modelUsed", "")
                 )
             }
         }.getOrElse {

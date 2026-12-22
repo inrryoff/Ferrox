@@ -106,6 +106,11 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -260,7 +265,13 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
 
     var activeTab by remember { mutableStateOf(Tab.CHAT) }
     var activeModel by remember {
-        mutableStateOf(appPrefs.getString("active_model", "gemini-3.5-flash-lite") ?: "gemini-3.5-flash-lite")
+        mutableStateOf(appPrefs.getString("active_model", "gemini-helium") ?: "gemini-helium")
+    }
+    var fallbackEnabled by remember {
+        mutableStateOf(appPrefs.getBoolean("fallback_enabled", false))
+    }
+    var fallbackModelsRaw by remember {
+        mutableStateOf(appPrefs.getString("fallback_models_raw", "") ?: "")
     }
     var customInstruction by remember {
         mutableStateOf(appPrefs.getString("custom_instruction", "") ?: "")
@@ -560,9 +571,24 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
         messages += ChatEntry("user", clean)
         chatInput = ""
         chatBusy = true
+        val userFallbacks = if (fallbackEnabled) {
+            fallbackModelsRaw
+                .split(",", "\n", ";")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.equals(activeModel, ignoreCase = true) }
+                .distinctBy { it.lowercase() }
+        } else {
+            emptyList()
+        }
+        val modelsToTry = listOf(activeModel) + userFallbacks
+
         liveStatus = "Iniciando $activeModel (${skillMode.shortTitle})..."
         liveTrace.clear()
-        liveTrace.add("[init] $liveStatus")
+        if (modelsToTry.size > 1) {
+            liveTrace.add("[init] Ordem configurada: ${modelsToTry.joinToString(" -> ")}")
+        } else {
+            liveTrace.add("[init] $liveStatus")
+        }
         liveTraceExpanded = false
         persistCurrentSession()
 
@@ -577,31 +603,69 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                 projectRoot = projectRoot,
                 customInstruction = customInstruction
             )
+            val envJson = vault.exportEnvJson()
             val bridge = WorkspaceRepo.createAiBridge(ctx, projectRoot, vault) { stage, detail ->
                 scope.launch(Dispatchers.Main) {
                     liveStatus = detail
                     liveTrace.add("[$stage] $detail")
                 }
             }
-            val res = NativeCore.chatWithTools(
-                apiKey = apiKey,
-                model = activeModel,
-                systemInstruction = sys,
-                historyJson = hist.toString(),
-                workspaceDir = projectRoot.enginePath(),
-                prefixDir = prefixDir.absolutePath,
-                envJson = vault.exportEnvJson(),
-                bridge = bridge
-            )
 
-            val combinedTrace = if (res.traceLog.isNotEmpty()) res.traceLog else liveTrace.toList()
+            var finalRes: CoreResult? = null
+            var usedModel = activeModel
+            val fullTrace = mutableListOf<String>()
+            fullTrace.addAll(liveTrace)
+
+            for ((idx, candidate) in modelsToTry.withIndex()) {
+                if (modelsToTry.size > 1) {
+                    val stepMsg = "[cascata ${idx + 1}/${modelsToTry.size}] Tentando $candidate..."
+                    liveStatus = stepMsg
+                    liveTrace.add(stepMsg)
+                    fullTrace.add(stepMsg)
+                }
+                val attempt = NativeCore.chatWithTools(
+                    apiKey = apiKey,
+                    model = candidate,
+                    systemInstruction = sys,
+                    historyJson = hist.toString(),
+                    workspaceDir = projectRoot.enginePath(),
+                    prefixDir = prefixDir.absolutePath,
+                    envJson = envJson,
+                    bridge = bridge
+                )
+                fullTrace.addAll(attempt.traceLog)
+                if (attempt.ok) {
+                    finalRes = attempt
+                    usedModel = attempt.modelUsed.ifBlank { candidate }
+                    break
+                }
+                finalRes = attempt
+                usedModel = attempt.modelUsed.ifBlank { candidate }
+                val hasNext = idx < modelsToTry.lastIndex
+                if (!attempt.retryable || !hasNext) {
+                    if (!attempt.retryable && hasNext) {
+                        val stopMsg = "[fallback] Interrompido em $candidate (erro nao recuperavel pela troca de modelo)."
+                        liveTrace.add(stopMsg)
+                        fullTrace.add(stopMsg)
+                    }
+                    break
+                }
+                val fbMsg = "[fallback] $candidate falhou (${attempt.output.take(100)}). Indo para ${modelsToTry[idx + 1]}..."
+                liveStatus = fbMsg
+                liveTrace.add(fbMsg)
+                fullTrace.add(fbMsg)
+            }
+
+            val res = finalRes ?: CoreResult(false, "Nenhum modelo respondeu.")
+            val combinedTrace = if (fullTrace.isNotEmpty()) fullTrace else liveTrace.toList()
             messages += ChatEntry(
                 role = "model",
                 text = res.output,
                 actions = res.toolActions,
                 traceLog = combinedTrace,
                 previewHtml = res.previewHtml,
-                isError = !res.ok
+                isError = !res.ok,
+                modelUsed = usedModel
             )
             if (res.toolActions.isNotEmpty()) refreshFiles()
             if (!res.previewHtml.isNullOrBlank()) {
@@ -679,6 +743,7 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                 Column(
                     modifier = Modifier
                         .weight(1f)
+                        .semantics { contentDescription = "Abrir configuracoes. Modelo ativo $activeModel" }
                         .clickable { showSettingsOverlay = true }
                 ) {
                     Text(
@@ -700,7 +765,7 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
 
                 // Circular Google Account Avatar + Menu
                 Box {
-                    IconButton(onClick = { accountMenuOpen = true }, modifier = Modifier.size(36.dp)) {
+                    IconButton(onClick = { accountMenuOpen = true }, modifier = Modifier.size(48.dp)) {
                         if (avatarBitmap != null) {
                             Image(
                                 bitmap = avatarBitmap!!.asImageBitmap(),
@@ -794,7 +859,7 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                 }
 
                 // Gear Icon -> Full-Screen Settings Overlay
-                IconButton(onClick = { showSettingsOverlay = true }, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = { showSettingsOverlay = true }, modifier = Modifier.size(48.dp)) {
                     Icon(
                         Icons.Default.Settings,
                         contentDescription = "Configuracoes e Cofre",
@@ -814,11 +879,16 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                 horizontalArrangement = Arrangement.SpaceEvenly
             ) {
                 Tab.entries.forEach { tab ->
-                    val selected = activeTab == tab
+                    val isSelected = activeTab == tab
                     Column(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(8.dp))
+                            .semantics {
+                                role = Role.Tab
+                                selected = isSelected
+                                contentDescription = tab.label
+                            }
                             .clickable { activeTab = tab }
                             .padding(vertical = 5.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
@@ -826,14 +896,14 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                         Icon(
                             tab.icon,
                             contentDescription = tab.label,
-                            tint = if (selected) AccentEmerald else TextSecondary,
+                            tint = if (isSelected) AccentEmerald else TextSecondary,
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
                             tab.label,
-                            color = if (selected) AccentEmerald else TextSecondary,
+                            color = if (isSelected) AccentEmerald else TextSecondary,
                             fontSize = 10.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                             maxLines = 1,
                             softWrap = false
                         )
@@ -937,7 +1007,7 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                                             when {
                                                 isUser -> "Voce"
                                                 msg.isError -> "Aviso da API / Conexao"
-                                                else -> "Ferrox ($activeModel)"
+                                                else -> "Ferrox (${msg.modelUsed.ifBlank { activeModel }})"
                                             },
                                             color = when {
                                                 isUser -> AccentCyan
@@ -1774,6 +1844,8 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
     if (showSettingsOverlay) {
         SettingsOverlay(
             activeModel = activeModel,
+            fallbackEnabled = fallbackEnabled,
+            fallbackModelsRaw = fallbackModelsRaw,
             customInstruction = customInstruction,
             vaultKeys = vaultKeys,
             account = account,
@@ -1787,6 +1859,14 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                 activeModel = mdl
                 appPrefs.edit().putString("active_model", mdl).apply()
                 Toast.makeText(ctx, "Modelo ativo: $mdl", Toast.LENGTH_SHORT).show()
+            },
+            onChangeFallbackEnabled = { enabled ->
+                fallbackEnabled = enabled
+                appPrefs.edit().putBoolean("fallback_enabled", enabled).apply()
+            },
+            onChangeFallbackModelsRaw = { raw ->
+                fallbackModelsRaw = raw
+                appPrefs.edit().putString("fallback_models_raw", raw).apply()
             },
             onChangeCustomInstruction = { txtVal ->
                 customInstruction = txtVal

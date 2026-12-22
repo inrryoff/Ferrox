@@ -2,7 +2,6 @@ package com.ferrox.studio.ui
 
 import android.graphics.Color as AndroidColor
 import android.graphics.Typeface
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background

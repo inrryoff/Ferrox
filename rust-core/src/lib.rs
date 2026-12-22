@@ -2486,6 +2486,175 @@ fn humanize_network_error(err: &ureq::Error) -> String {
     "Nao foi possivel conectar a API do Gemini. Verifique sua conexao e tente novamente.".to_string()
 }
 
+fn is_retryable_status(code: u16) -> bool {
+    matches!(code, 404 | 408 | 429 | 500 | 502 | 503 | 504)
+}
+
+fn is_retryable_network_error(err: &ureq::Error) -> bool {
+    let msg = err.to_string().to_lowercase();
+    msg.contains("timed out")
+        || msg.contains("timeout")
+        || msg.contains("connection reset")
+        || msg.contains("broken pipe")
+        || msg.contains("eof")
+        || msg.contains("temporary")
+}
+
+fn extract_text_from_parts(parts: &[Value]) -> String {
+    let mut out = String::new();
+    for p in parts {
+        if p.get("thought").and_then(|x| x.as_bool()) == Some(true) {
+            continue;
+        }
+        let ptype = p.get("type").and_then(|x| x.as_str()).unwrap_or("text");
+        if ptype == "thought" || ptype == "thought_signature" {
+            continue;
+        }
+        if let Some(t) = p.get("text").and_then(|x| x.as_str()) {
+            if !t.is_empty() {
+                out.push_str(t);
+            }
+        }
+    }
+    out
+}
+
+fn extract_thought_text(step: &Value) -> String {
+    let mut out = String::new();
+    if let Some(t) = step.get("text").and_then(|x| x.as_str()) {
+        out.push_str(t);
+    }
+    if out.is_empty() {
+        if let Some(parts) = step.get("summary").and_then(|x| x.as_array()) {
+            out.push_str(&extract_text_from_parts(parts));
+        }
+    }
+    if out.is_empty() {
+        if let Some(parts) = step.get("content").and_then(|x| x.as_array()) {
+            out.push_str(&extract_text_from_parts(parts));
+        }
+    }
+    out.trim().to_string()
+}
+
+fn extract_interaction_text(v: &Value, steps: &[Value]) -> String {
+    // 1. Direct convenience property (when present and non-empty)
+    if let Some(s) = v.get("output_text").and_then(|x| x.as_str()) {
+        if !s.trim().is_empty() {
+            return s.to_string();
+        }
+    }
+
+    // 2. Interactions API `steps[]` (model_output / message / output / assistant)
+    let mut acc = String::new();
+    for step in steps {
+        let st_type = step.get("type").and_then(|x| x.as_str()).unwrap_or("");
+        if st_type == "thought"
+            || st_type == "user_input"
+            || st_type == "function_call"
+            || st_type == "function_result"
+        {
+            continue;
+        }
+        let is_output_step = st_type.is_empty()
+            || matches!(st_type, "model_output" | "output" | "message" | "assistant" | "model" | "text");
+        if !is_output_step {
+            continue;
+        }
+        if let Some(parts) = step.get("content").and_then(|x| x.as_array()) {
+            let chunk = extract_text_from_parts(parts);
+            if !chunk.is_empty() {
+                if !acc.is_empty() {
+                    acc.push('
+');
+                }
+                acc.push_str(&chunk);
+                continue;
+            }
+        }
+        if let Some(t) = step.get("text").and_then(|x| x.as_str()) {
+            if !t.is_empty() {
+                if !acc.is_empty() {
+                    acc.push('
+');
+                }
+                acc.push_str(t);
+            }
+        }
+    }
+    if !acc.trim().is_empty() {
+        return acc;
+    }
+
+    // 3. Alternate REST `outputs[]` schema
+    if let Some(outputs) = v.get("outputs").and_then(|x| x.as_array()) {
+        let mut out = String::new();
+        for item in outputs {
+            let it_type = item.get("type").and_then(|x| x.as_str()).unwrap_or("text");
+            if it_type == "thought" || it_type == "function_call" {
+                continue;
+            }
+            if let Some(t) = item.get("text").and_then(|x| x.as_str()) {
+                if !t.is_empty() {
+                    if !out.is_empty() {
+                        out.push('
+');
+                    }
+                    out.push_str(t);
+                }
+            } else if let Some(parts) = item.get("content").and_then(|x| x.as_array()) {
+                let chunk = extract_text_from_parts(parts);
+                if !chunk.is_empty() {
+                    if !out.is_empty() {
+                        out.push('
+');
+                    }
+                    out.push_str(&chunk);
+                }
+            }
+        }
+        if !out.trim().is_empty() {
+            return out;
+        }
+    }
+
+    // 4. Fallback for generateContent-shaped payloads
+    if let Some(parts) = v
+        .get("candidates")
+        .and_then(|c| c.as_array())
+        .and_then(|a| a.first())
+        .and_then(|c| c.get("content"))
+        .and_then(|c| c.get("parts"))
+        .and_then(|p| p.as_array())
+    {
+        let chunk = extract_text_from_parts(parts);
+        if !chunk.trim().is_empty() {
+            return chunk;
+        }
+    }
+
+    String::new()
+}
+
+fn collect_function_calls(v: &Value, steps: &[Value]) -> Vec<Value> {
+    let mut calls = Vec::new();
+    for step in steps {
+        if step.get("type").and_then(|t| t.as_str()) == Some("function_call") {
+            calls.push(step.clone());
+        }
+    }
+    if calls.is_empty() {
+        if let Some(outputs) = v.get("outputs").and_then(|x| x.as_array()) {
+            for item in outputs {
+                if item.get("type").and_then(|t| t.as_str()) == Some("function_call") {
+                    calls.push(item.clone());
+                }
+            }
+        }
+    }
+    calls
+}
+
 // =========================================================================
 // Gemini Interactions API + Rust Workspace & Shell Tools
 // =========================================================================
@@ -2777,7 +2946,7 @@ fn call_gemini_with_tools(
     prefix_dir: &str,
     env_json: &str,
     bridge: &mut JniBridge,
-) -> Result<Value, String> {
+) -> Result<Value, (String, bool)> {
     if api_key.trim().is_empty() {
         return Err("Nenhuma GEMINI_API_KEY configurada. Abra a engrenagem (Configuracoes -> Cofre) para adicionar sua chave.".to_string());
     }
@@ -2796,6 +2965,9 @@ fn call_gemini_with_tools(
         for m in arr {
             let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("user");
             let text = m.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            if text.trim().is_empty() {
+                continue;
+            }
             let is_model = role == "assistant" || role == "model";
             input_steps.push(json!({
                 "type": if is_model { "model_output" } else { "user_input" },
@@ -2842,75 +3014,75 @@ fn call_gemini_with_tools(
         let v: Value = match resp {
             Ok(r) => r
                 .into_json()
-                .map_err(|_| "A resposta da API veio incompleta. Tente novamente.".to_string())?,
+                .map_err(|_| ("A resposta da API veio incompleta. Tente novamente.".to_string(), true))?,
             Err(ureq::Error::Status(code, r)) => {
                 let raw = r.into_string().unwrap_or_default();
-                return Err(humanize_status_error(code, &raw));
+                return Err((humanize_status_error(code, &raw), is_retryable_status(code)));
             }
-            Err(err) => return Err(humanize_network_error(&err)),
+            Err(err) => return Err((humanize_network_error(&err), is_retryable_network_error(&err))),
         };
 
         let status = v.get("status").and_then(|s| s.as_str()).unwrap_or("");
-        if status == "failed" {
+        if status == "failed" || status == "cancelled" {
             let reason = v
                 .get("error")
                 .and_then(|e| e.get("message"))
                 .and_then(|m| m.as_str())
                 .unwrap_or("Execucao interrompida.");
-            return Err(humanize_status_error(400, reason));
+            let code_val = v
+                .get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(|c| c.as_u64())
+                .unwrap_or(400) as u16;
+            return Err((humanize_status_error(code_val, reason), is_retryable_status(code_val)));
         }
 
         let steps = v.get("steps").and_then(|s| s.as_array()).cloned().unwrap_or_default();
-        let has_calls = steps
-            .iter()
-            .any(|s| s.get("type").and_then(|t| t.as_str()) == Some("function_call"));
-        let mut function_calls = Vec::new();
+        let function_calls = collect_function_calls(&v, &steps);
+        let has_calls = !function_calls.is_empty();
         for step in &steps {
             let st_type = step.get("type").and_then(|t| t.as_str()).unwrap_or("");
-            if st_type == "function_call" {
-                function_calls.push(step.clone());
-            } else if st_type == "thought" || (st_type == "model_output" && has_calls) {
-                if let Some(parts) = step.get("content").and_then(|x| x.as_array()) {
-                    for p in parts {
-                        if let Some(t) = p.get("text").and_then(|x| x.as_str()) {
-                            let clean = t.trim();
-                            if !clean.is_empty() {
-                                let preview_t = clean.chars().take(140).collect::<String>();
-                                bridge.emit_progress("thought", &preview_t);
-                                trace_log.push(format!("Raciocinio: {preview_t}"));
-                            }
-                        }
-                    }
+            if st_type == "thought" || (st_type == "model_output" && has_calls) {
+                let clean = extract_thought_text(step);
+                if !clean.is_empty() {
+                    let preview_t = clean.chars().take(140).collect::<String>();
+                    bridge.emit_progress("thought", &preview_t);
+                    trace_log.push(format!("Raciocinio: {preview_t}"));
                 }
             }
         }
 
         if function_calls.is_empty() {
             bridge.emit_progress("done", "Finalizando resposta...");
-            let mut text = v
-                .get("output_text")
-                .and_then(|x| x.as_str())
-                .unwrap_or("")
-                .to_string();
-            if text.is_empty() {
-                for step in &steps {
-                    if step.get("type").and_then(|x| x.as_str()) != Some("model_output") {
-                        continue;
-                    }
-                    if let Some(parts) = step.get("content").and_then(|x| x.as_array()) {
-                        for p in parts {
-                            if p.get("type").and_then(|x| x.as_str()) == Some("text") {
-                                if let Some(t) = p.get("text").and_then(|x| x.as_str()) {
-                                    text.push_str(t);
-                                }
-                            }
-                        }
-                    }
+            let text = extract_interaction_text(&v, &steps);
+            if text.trim().is_empty() {
+                if !tool_actions.is_empty() {
+                    return Ok(json!({
+                        "ok": true,
+                        "modelUsed": model,
+                        "output": format!("Acoes concluidas ({} etapa(s) executada(s)).", tool_actions.len()),
+                        "toolActions": tool_actions,
+                        "traceLog": trace_log,
+                        "previewHtml": preview_html
+                    }));
                 }
+                let keys: Vec<&str> = v
+                    .as_object()
+                    .map(|m| m.keys().map(|k| k.as_str()).collect())
+                    .unwrap_or_default();
+                let st_label = if status.is_empty() { "sem status" } else { status };
+                return Err((
+                    format!(
+                        "O modelo '{model}' retornou resposta vazia (status: {st_label}, campos: {}). Troque o modelo nas configuracoes ou inicie uma nova conversa.",
+                        keys.join(", ")
+                    ),
+                    true,
+                ));
             }
             return Ok(json!({
                 "ok": true,
-                "output": if text.is_empty() { "Acao concluida.".to_string() } else { text },
+                "modelUsed": model,
+                "output": text,
                 "toolActions": tool_actions,
                 "traceLog": trace_log,
                 "previewHtml": preview_html
@@ -2943,7 +3115,7 @@ fn call_gemini_with_tools(
         }
     }
 
-    Err("A IA precisou de muitas etapas seguidas nesta resposta. Divida a tarefa em passos menores.".to_string())
+    Err(("A IA precisou de muitas etapas seguidas nesta resposta. Divida a tarefa em passos menores.".to_string(), false))
 }
 
 fn search_workspace_text(root: &Path, query: &str, max_hits: usize) -> Vec<Value> {
@@ -3162,10 +3334,13 @@ pub extern "system" fn Java_com_ferrox_studio_NativeCore_callGemini<'a>(
         };
         call_gemini_with_tools(&key, &mdl, &sys, &hist, &ws, &px, &ev, &mut bridge)
     }))
-    .unwrap_or_else(|_| Err("Erro inesperado no cliente Rust. Tente novamente.".to_string()));
+    .unwrap_or_else(|_| Err(("Erro inesperado no cliente Rust. Tente novamente.".to_string(), true)));
     match out {
         Ok(val) => string_to_jstr(&mut env, val.to_string()),
-        Err(e) => string_to_jstr(&mut env, json!({ "ok": false, "error": e }).to_string()),
+        Err((e, retryable)) => string_to_jstr(
+            &mut env,
+            json!({ "ok": false, "error": e, "retryable": retryable, "modelUsed": mdl }).to_string(),
+        ),
     }
 }
 

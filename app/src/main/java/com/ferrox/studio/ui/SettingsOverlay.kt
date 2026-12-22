@@ -9,6 +9,7 @@ import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -49,6 +50,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -60,6 +62,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -77,16 +84,18 @@ data class GeminiModelOption(
 )
 
 val GEMINI_MODEL_OPTIONS = listOf(
-    GeminiModelOption("gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite", "Mais rapido e leve para edicao diaria"),
-    GeminiModelOption("gemini-helium", "Gemini Helium", "Equilibrio entre velocidade e codigo"),
+    GeminiModelOption("gemini-helium", "Gemini Helium (Recomendado)", "Rapido e inteligente para criar apps"),
     GeminiModelOption("gemini-4-hydrogen", "Gemini 4 Hydrogen", "Raciocinio tecnico e depuracao"),
-    GeminiModelOption("gemini-4-neon", "Gemini 4 Neon", "Arquitetura multi-arquivos"),
-    GeminiModelOption("gemini-4-carbon", "Gemini 4 Carbon", "Maxima capacidade para projetos grandes")
+    GeminiModelOption("gemini-4-neon", "Gemini 4 Neon", "Arquitetura multi-arquivos (chave paga)"),
+    GeminiModelOption("gemini-4-carbon", "Gemini 4 Carbon", "Maxima profundidade de codigo (chave paga)"),
+    GeminiModelOption("gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite", "Ultra-leve para perguntas simples")
 )
 
 @Composable
 fun SettingsOverlay(
     activeModel: String,
+    fallbackEnabled: Boolean,
+    fallbackModelsRaw: String,
     customInstruction: String,
     vaultKeys: List<String>,
     account: GoogleAccountSummary?,
@@ -97,6 +106,8 @@ fun SettingsOverlay(
     pkgStatus: String,
     pkgBusy: Boolean,
     onSelectModel: (String) -> Unit,
+    onChangeFallbackEnabled: (Boolean) -> Unit,
+    onChangeFallbackModelsRaw: (String) -> Unit,
     onChangeCustomInstruction: (String) -> Unit,
     onSaveSecret: (String, String) -> Unit,
     onRemoveSecret: (String) -> Unit,
@@ -165,26 +176,30 @@ fun SettingsOverlay(
                         )
                     }
                     items(GEMINI_MODEL_OPTIONS) { opt ->
-                        val selected = activeModel == opt.id
+                        val isSelected = activeModel == opt.id
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(if (selected) ElevatedBg else SurfaceBg)
+                                .background(if (isSelected) ElevatedBg else SurfaceBg)
                                 .border(
                                     1.dp,
-                                    if (selected) AccentEmerald else HairlineBorder,
+                                    if (isSelected) AccentEmerald else HairlineBorder,
                                     RoundedCornerShape(10.dp)
                                 )
+                                .semantics {
+                                    role = Role.RadioButton
+                                    selected = isSelected
+                                }
                                 .clickable { onSelectModel(opt.id) }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Icon(
-                                if (selected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                                if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
                                 null,
-                                tint = if (selected) AccentEmerald else TextSecondary,
+                                tint = if (isSelected) AccentEmerald else TextSecondary,
                                 modifier = Modifier.size(18.dp)
                             )
                             Column(modifier = Modifier.weight(1f)) {
@@ -215,6 +230,89 @@ fun SettingsOverlay(
                                 colors = ButtonDefaults.buttonColors(containerColor = AccentCyan)
                             ) {
                                 Text("Aplicar", color = Color(0xFF082F49), fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(SurfaceBg)
+                                .border(1.dp, if (fallbackEnabled) AccentCyan.copy(alpha = 0.55f) else HairlineBorder, RoundedCornerShape(10.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "Lista de fallback (opcional)",
+                                        color = TextPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp,
+                                        modifier = Modifier.semantics { heading() }
+                                    )
+                                    Text(
+                                        "Desativada por padrao. So roda se voce ativar e preencher os IDs.",
+                                        color = TextSecondary,
+                                        fontSize = 11.sp,
+                                        lineHeight = 14.5.sp
+                                    )
+                                }
+                                Switch(
+                                    checked = fallbackEnabled,
+                                    onCheckedChange = onChangeFallbackEnabled
+                                )
+                            }
+                            if (fallbackEnabled) {
+                                OutlinedTextField(
+                                    value = fallbackModelsRaw,
+                                    onValueChange = onChangeFallbackModelsRaw,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    minLines = 1,
+                                    maxLines = 3,
+                                    label = { Text("Modelos reserva (virgula ou linha)", fontSize = 11.sp) },
+                                    placeholder = { Text("Ex: gemini-4-hydrogen, gemini-helium", fontSize = 11.5.sp) }
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    GEMINI_MODEL_OPTIONS.forEach { opt ->
+                                        OutlinedButton(
+                                            onClick = {
+                                                val current = fallbackModelsRaw
+                                                    .split(",", "\n", ";")
+                                                    .map { it.trim() }
+                                                    .filter { it.isNotEmpty() }
+                                                if (opt.id !in current && opt.id != activeModel) {
+                                                    onChangeFallbackModelsRaw((current + opt.id).joinToString(", "))
+                                                }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                        ) {
+                                            Text("+ ${opt.id}", fontSize = 10.sp, maxLines = 1)
+                                        }
+                                    }
+                                    if (fallbackModelsRaw.isNotBlank()) {
+                                        OutlinedButton(
+                                            onClick = { onChangeFallbackModelsRaw("") },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                        ) {
+                                            Text("Limpar", fontSize = 10.sp, color = AccentAmber, maxLines = 1)
+                                        }
+                                    }
+                                }
+                                Text(
+                                    "Cada modelo da lista e tentado 1 unica vez, na ordem acima, sem repetir o modelo que falhou.",
+                                    color = TextSecondary,
+                                    fontSize = 10.5.sp,
+                                    lineHeight = 14.sp
+                                )
                             }
                         }
                         Spacer(Modifier.height(8.dp))

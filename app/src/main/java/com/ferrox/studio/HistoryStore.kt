@@ -13,7 +13,8 @@ data class ChatEntry(
     val actions: List<String> = emptyList(),
     val traceLog: List<String> = emptyList(),
     val previewHtml: String? = null,
-    val isError: Boolean = false
+    val isError: Boolean = false,
+    val modelUsed: String = ""
 )
 
 data class ChatSessionRecord(
@@ -70,13 +71,14 @@ object HistoryStore {
                         actions = actions,
                         traceLog = traces,
                         previewHtml = preview,
-                        isError = m.optBoolean("isError", false)
+                        isError = m.optBoolean("isError", false),
+                        modelUsed = m.optString("modelUsed", "")
                     )
                 }
                 out += ChatSessionRecord(
                     id = obj.optString("id", UUID.randomUUID().toString()),
                     title = obj.optString("title", "Conversa sem titulo"),
-                    model = obj.optString("model", "gemini-3.5-flash-lite"),
+                    model = obj.optString("model", "gemini-helium"),
                     updatedAt = obj.optLong("updatedAt", 0L),
                     messages = msgs
                 )
@@ -103,6 +105,7 @@ object HistoryStore {
                         .put("traceLog", traceArr)
                         .put("previewHtml", m.previewHtml ?: JSONObject.NULL)
                         .put("isError", m.isError)
+                        .put("modelUsed", m.modelUsed)
                 )
             }
             arr.put(

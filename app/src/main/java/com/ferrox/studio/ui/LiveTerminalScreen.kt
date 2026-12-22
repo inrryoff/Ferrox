@@ -30,12 +30,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.HelpOutline
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -57,6 +58,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -267,25 +270,25 @@ fun LiveTerminalScreen(
                     color = AccentCyan
                 )
             }
-            TextButton(
+            IconButton(
                 onClick = { showOnboarding = true },
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                modifier = Modifier.size(44.dp)
             ) {
-                Icon(Icons.Default.HelpOutline, "Configurar Termux", tint = AccentCyan, modifier = Modifier.size(16.dp))
+                Icon(Icons.AutoMirrored.Filled.HelpOutline, "Configurar Termux", tint = AccentCyan, modifier = Modifier.size(18.dp))
             }
-            TextButton(
+            IconButton(
                 onClick = {
                     webViewRef?.evaluateJavascript("window.FerroxTerm && window.FerroxTerm.clear();", null)
                 },
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                modifier = Modifier.size(44.dp)
             ) {
-                Icon(Icons.Default.CleaningServices, "Limpar", tint = TextSecondary, modifier = Modifier.size(15.dp))
+                Icon(Icons.Default.CleaningServices, "Limpar tela do terminal", tint = TextSecondary, modifier = Modifier.size(17.dp))
             }
-            TextButton(
+            IconButton(
                 onClick = { connectTrigger += 1 },
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                modifier = Modifier.size(44.dp)
             ) {
-                Icon(Icons.Default.Refresh, "Reconectar", tint = TextSecondary, modifier = Modifier.size(16.dp))
+                Icon(Icons.Default.Refresh, "Reconectar ao Termux", tint = TextSecondary, modifier = Modifier.size(18.dp))
             }
         }
 
@@ -368,11 +371,12 @@ fun LiveTerminalScreen(
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             @Composable
-            fun ExtraKey(label: String, active: Boolean = false, onClick: () -> Unit) {
+            fun ExtraKey(label: String, a11y: String = label, active: Boolean = false, onClick: () -> Unit) {
                 TextButton(
                     onClick = onClick,
-                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 2.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     modifier = Modifier
+                        .semantics { contentDescription = a11y }
                         .clip(RoundedCornerShape(6.dp))
                         .background(if (active) AccentEmerald else ElevatedBg)
                         .border(1.dp, HairlineBorder, RoundedCornerShape(6.dp))
@@ -387,19 +391,19 @@ fun LiveTerminalScreen(
                 }
             }
 
-            ExtraKey("ESC") { applyModifiersAndSend("") }
-            ExtraKey("TAB") { applyModifiersAndSend("	") }
-            ExtraKey("CTRL", active = ctrlArmed) { ctrlArmed = !ctrlArmed }
-            ExtraKey("ALT", active = altArmed) { altArmed = !altArmed }
-            ExtraKey("↑") { applyModifiersAndSend("[A") }
-            ExtraKey("↓") { applyModifiersAndSend("[B") }
-            ExtraKey("←") { applyModifiersAndSend("[D") }
-            ExtraKey("→") { applyModifiersAndSend("[C") }
-            ExtraKey("/") { applyModifiersAndSend("/") }
-            ExtraKey("-") { applyModifiersAndSend("-") }
-            ExtraKey("|") { applyModifiersAndSend("|") }
-            ExtraKey("&&") { applyModifiersAndSend("&& ") }
-            ExtraKey("^C") { applyModifiersAndSend("") }
+            ExtraKey("ESC", "Tecla Escape") { applyModifiersAndSend("\u001b") }
+            ExtraKey("TAB", "Tecla Tab") { applyModifiersAndSend("\t") }
+            ExtraKey("CTRL", if (ctrlArmed) "Control ativado" else "Ativar Control", active = ctrlArmed) { ctrlArmed = !ctrlArmed }
+            ExtraKey("ALT", if (altArmed) "Alt ativado" else "Ativar Alt", active = altArmed) { altArmed = !altArmed }
+            ExtraKey("↑", "Seta para cima") { applyModifiersAndSend("\u001b[A") }
+            ExtraKey("↓", "Seta para baixo") { applyModifiersAndSend("\u001b[B") }
+            ExtraKey("←", "Seta para esquerda") { applyModifiersAndSend("\u001b[D") }
+            ExtraKey("→", "Seta para direita") { applyModifiersAndSend("\u001b[C") }
+            ExtraKey("/", "Barra") { applyModifiersAndSend("/") }
+            ExtraKey("-", "Hifen") { applyModifiersAndSend("-") }
+            ExtraKey("|", "Pipe") { applyModifiersAndSend("|") }
+            ExtraKey("&&", "E comercial duplo") { applyModifiersAndSend("&& ") }
+            ExtraKey("^C", "Interromper comando Control C") { applyModifiersAndSend("\u0003") }
             ExtraKey("pkg") { applyModifiersAndSend("pkg ") }
             ExtraKey("git") { applyModifiersAndSend("git ") }
             ExtraKey("cargo") { applyModifiersAndSend("cargo ") }
@@ -460,6 +464,18 @@ private fun TermuxOnboardingDialog(
                 if (reason.isNotBlank()) {
                     Text(reason, color = AccentAmber, fontSize = 11.5.sp, lineHeight = 16.sp)
                 }
+                val checklist = buildString {
+                    append(if (termuxMissing) "Termux: ausente" else "Termux: instalado")
+                    append(" · ")
+                    append(if (hasToken) "Token: salvo" else "Token: pendente")
+                    append(" · Porta: $currentPort")
+                }
+                Text(
+                    checklist,
+                    color = if (!termuxMissing && hasToken) AccentEmerald else AccentCyan,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
                 Text(
                     "1. Cole o comando abaixo no Termux oficial para ativar allow-external-apps e preparar o daemon Rust:",
                     color = TextSecondary,
