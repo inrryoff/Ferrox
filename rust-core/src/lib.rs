@@ -2302,6 +2302,23 @@ fn execute_single(
                 Err(e) => (false, e, cwd_rel.to_string()),
             }
         }
+        "diff" => {
+            let files: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
+            if files.len() < 2 {
+                return (false, "Uso: diff <arquivo_a> <arquivo_b>".to_string(), cwd_rel.to_string());
+            }
+            let a_res = resolve_confined(root, cwd_rel, files[0], true)
+                .and_then(|(p, _)| fs::read_to_string(p).map_err(|e| e.to_string()));
+            let b_res = resolve_confined(root, cwd_rel, files[1], true)
+                .and_then(|(p, _)| fs::read_to_string(p).map_err(|e| e.to_string()));
+            match (a_res, b_res) {
+                (Ok(a), Ok(b)) => {
+                    let label = format!("{} -> {}", files[0], files[1]);
+                    (true, build_unified_diff(&a, &b, &label), cwd_rel.to_string())
+                }
+                (Err(e), _) | (_, Err(e)) => (false, e, cwd_rel.to_string()),
+            }
+        }
         _ => {
             // Execute real Android shell (/system/bin/sh) inside workspace with $PREFIX
             let work_dir = resolve_confined(root, cwd_rel, "", true)
@@ -2461,6 +2478,13 @@ fn humanize_status_error(code: u16, raw_body: &str) -> String {
         if lower.contains("paid") || lower.contains("billing") {
             return "Este modelo exige uma chave Gemini vinculada a faturamento ativo. Selecione Flash Lite ou Helium nas configuracoes.".to_string();
         }
+        let detail = serde_json::from_str::<Value>(raw_body)
+            .ok()
+            .and_then(|j| j.get("error").and_then(|e| e.get("message")).and_then(|m| m.as_str()).map(|s| s.to_string()))
+            .unwrap_or_else(|| raw_body.chars().take(180).collect());
+        if !detail.trim().is_empty() {
+            return format!("Requisicao recusada (400): {}", detail.trim());
+        }
         return "A requisicao foi recusada pela API (400). Tente iniciar uma nova conversa ou verificar o modelo selecionado.".to_string();
     }
     if code == 408 || code == 504 {
@@ -2570,6 +2594,24 @@ fn extract_interaction_text(v: &Value, steps: &[Value]) -> String {
                 acc.push_str(&chunk);
                 continue;
             }
+        } else if let Some(s) = step.get("content").and_then(|x| x.as_str()) {
+            if !s.is_empty() {
+                if !acc.is_empty() {
+                    acc.push('\n');
+                }
+                acc.push_str(s);
+                continue;
+            }
+        }
+        if let Some(parts) = step.get("parts").and_then(|x| x.as_array()) {
+            let chunk = extract_text_from_parts(parts);
+            if !chunk.is_empty() {
+                if !acc.is_empty() {
+                    acc.push('\n');
+                }
+                acc.push_str(&chunk);
+                continue;
+            }
         }
         if let Some(t) = step.get("text").and_then(|x| x.as_str()) {
             if !t.is_empty() {
@@ -2582,6 +2624,25 @@ fn extract_interaction_text(v: &Value, steps: &[Value]) -> String {
     }
     if !acc.trim().is_empty() {
         return acc;
+    }
+
+    // 2b. Single `output` string or object
+    if let Some(out_s) = v.get("output").and_then(|x| x.as_str()) {
+        if !out_s.trim().is_empty() {
+            return out_s.to_string();
+        }
+    } else if let Some(out_obj) = v.get("output").and_then(|x| x.as_object()) {
+        if let Some(t) = out_obj.get("text").and_then(|x| x.as_str()) {
+            if !t.trim().is_empty() {
+                return t.to_string();
+            }
+        }
+        if let Some(parts) = out_obj.get("content").and_then(|x| x.as_array()) {
+            let chunk = extract_text_from_parts(parts);
+            if !chunk.trim().is_empty() {
+                return chunk;
+            }
+        }
     }
 
     // 3. Alternate REST `outputs[]` schema
@@ -2708,7 +2769,7 @@ fn workspace_tools() -> Value {
         {
             "type": "function",
             "name": "run_command",
-            "description": "Executa comando no Termux real via Live Terminal Daemon (127.0.0.1). Suporta pkg, apt, git, cargo, python, node e qualquer binario do Termux.",
+            "description": "Executa comando no Termux conectado ou no terminal padrao local do Ferrox. Sempre disponiveis localmente: shell (/system/bin/sh), git, tar, zip, unzip, gzip, gunzip, diff, sha256sum, grep, find, curl, wget. Compiladores/pacotes (cargo, python, node, pkg, gradle) exigem Termux conectado.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -3052,25 +3113,16 @@ fn call_gemini_with_tools(
             bridge.emit_progress("done", "Finalizando resposta...");
             let text = extract_interaction_text(&v, &steps);
             if text.trim().is_empty() {
-                if !tool_actions.is_empty() {
-                    return Ok(json!({
-                        "ok": true,
-                        "modelUsed": model,
-                        "output": format!("Acoes concluidas ({} etapa(s) executada(s)).", tool_actions.len()),
-                        "toolActions": tool_actions,
-                        "traceLog": trace_log,
-                        "previewHtml": preview_html
-                    }));
-                }
-                let keys: Vec<&str> = v
-                    .as_object()
-                    .map(|m| m.keys().map(|k| k.as_str()).collect())
-                    .unwrap_or_default();
                 let st_label = if status.is_empty() { "sem status" } else { status };
+                let raw_snippet: String = v.to_string().chars().take(240).collect();
+                let actions_note = if tool_actions.is_empty() {
+                    String::new()
+                } else {
+                    format!(" Ferramentas executadas: {}.", tool_actions.join(", "))
+                };
                 return Err((
                     format!(
-                        "O modelo '{model}' retornou resposta vazia (status: {st_label}, campos: {}). Troque o modelo nas configuracoes ou inicie uma nova conversa.",
-                        keys.join(", ")
+                        "O modelo '{model}' nao retornou texto (status: {st_label}).{actions_note} Resposta bruta: {raw_snippet}"
                     ),
                     true,
                 ));

@@ -53,7 +53,8 @@ object CodingSkills {
         val base = buildString {
             appendLine("Voce e o engenheiro de software senior do Ferrox v0.1.0-beta.")
             appendLine("Responda em portugues do Brasil claro, objetivo e com Markdown limpo.")
-            appendLine("Voce tem ferramentas reais para listar, ler, escrever, buscar arquivos no workspace (${projectRoot.displayLabel()}) e rodar comandos no shell.")
+            appendLine("Ferramentas reais sempre disponiveis localmente no workspace (${projectRoot.displayLabel()}): list_files, read_file, write_file, search_files e run_command com shell (/system/bin/sh), git (init/status/add/commit/log/branch/remote/clone/pull/push), tar, zip, unzip, gzip, gunzip, diff, sha256sum, grep, find, curl e wget para criar e depurar apps.")
+            appendLine("Nao presuma compiladores locais (gradle, cargo, clang, node, python, pkg) instalados: so use esses comandos quando o Termux estiver conectado; caso contrario, entregue os arquivos completos + workflow/script de build.")
             appendLine()
             appendLine(hardware.promptBlock())
             appendLine("Skills e padroes da industria ativos para o modo [${mode.shortTitle} / ${mode.badge}]:")

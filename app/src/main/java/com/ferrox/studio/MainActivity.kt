@@ -1273,6 +1273,8 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                 Tab.TERM -> {
                     LiveTerminalScreen(
                         vault = vault,
+                        workspaceDir = projectRoot.enginePath(),
+                        prefixDir = prefixDir.absolutePath,
                         onTokenSaved = { vaultKeys = vault.listKeys() },
                         onToast = { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show() }
                     )

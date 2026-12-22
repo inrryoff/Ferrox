@@ -373,7 +373,7 @@ fun SettingsOverlay(
                                 modifier = Modifier.weight(1.2f),
                                 singleLine = true,
                                 visualTransformation = PasswordVisualTransformation(),
-                                label = { Text("Valor secreto", fontSize = 11.sp) }
+                                label = { Text(if (secretKeyDraft == "TERMUX_DAEMON_TOKEN") "Chave fixa do Termux (so colar)" else "Valor secreto", fontSize = 11.sp) }
                             )
                         }
                         Spacer(Modifier.height(8.dp))
