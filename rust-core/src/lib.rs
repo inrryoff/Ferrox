@@ -2565,8 +2565,7 @@ fn extract_interaction_text(v: &Value, steps: &[Value]) -> String {
             let chunk = extract_text_from_parts(parts);
             if !chunk.is_empty() {
                 if !acc.is_empty() {
-                    acc.push('
-');
+                    acc.push('\n');
                 }
                 acc.push_str(&chunk);
                 continue;
@@ -2575,8 +2574,7 @@ fn extract_interaction_text(v: &Value, steps: &[Value]) -> String {
         if let Some(t) = step.get("text").and_then(|x| x.as_str()) {
             if !t.is_empty() {
                 if !acc.is_empty() {
-                    acc.push('
-');
+                    acc.push('\n');
                 }
                 acc.push_str(t);
             }
@@ -2597,8 +2595,7 @@ fn extract_interaction_text(v: &Value, steps: &[Value]) -> String {
             if let Some(t) = item.get("text").and_then(|x| x.as_str()) {
                 if !t.is_empty() {
                     if !out.is_empty() {
-                        out.push('
-');
+                        out.push('\n');
                     }
                     out.push_str(t);
                 }
@@ -2606,8 +2603,7 @@ fn extract_interaction_text(v: &Value, steps: &[Value]) -> String {
                 let chunk = extract_text_from_parts(parts);
                 if !chunk.is_empty() {
                     if !out.is_empty() {
-                        out.push('
-');
+                        out.push('\n');
                     }
                     out.push_str(&chunk);
                 }
@@ -2948,7 +2944,7 @@ fn call_gemini_with_tools(
     bridge: &mut JniBridge,
 ) -> Result<Value, (String, bool)> {
     if api_key.trim().is_empty() {
-        return Err("Nenhuma GEMINI_API_KEY configurada. Abra a engrenagem (Configuracoes -> Cofre) para adicionar sua chave.".to_string());
+        return Err(("Nenhuma GEMINI_API_KEY configurada. Abra a engrenagem (Configuracoes -> Cofre) para adicionar sua chave.".to_string(), false));
     }
 
     let saf_mode = workspace_dir.starts_with("saf://");
