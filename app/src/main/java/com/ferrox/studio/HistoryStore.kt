@@ -13,8 +13,7 @@ data class ChatEntry(
     val actions: List<String> = emptyList(),
     val traceLog: List<String> = emptyList(),
     val previewHtml: String? = null,
-    val isError: Boolean = false,
-    val modelUsed: String = ""
+    val isError: Boolean = false
 )
 
 data class ChatSessionRecord(
@@ -71,8 +70,7 @@ object HistoryStore {
                         actions = actions,
                         traceLog = traces,
                         previewHtml = preview,
-                        isError = m.optBoolean("isError", false),
-                        modelUsed = m.optString("modelUsed", "")
+                        isError = m.optBoolean("isError", false)
                     )
                 }
                 out += ChatSessionRecord(
@@ -105,7 +103,6 @@ object HistoryStore {
                         .put("traceLog", traceArr)
                         .put("previewHtml", m.previewHtml ?: JSONObject.NULL)
                         .put("isError", m.isError)
-                        .put("modelUsed", m.modelUsed)
                 )
             }
             arr.put(
@@ -155,5 +152,18 @@ object HistoryStore {
         val remaining = loadSessions(ctx, accountEmail).filterNot { it.id == sessionId }
         saveSessions(ctx, accountEmail, remaining)
         return remaining
+    }
+
+    fun exportSessionsJson(ctx: Context, accountEmail: String?): String {
+        val f = sessionsFile(ctx, accountEmail)
+        return if (f.exists()) runCatching { f.readText(Charsets.UTF_8) }.getOrDefault("[]") else "[]"
+    }
+
+    fun importSessionsJson(ctx: Context, accountEmail: String?, rawJson: String): List<ChatSessionRecord> {
+        runCatching {
+            val arr = JSONArray(rawJson)
+            sessionsFile(ctx, accountEmail).writeText(arr.toString(), Charsets.UTF_8)
+        }
+        return loadSessions(ctx, accountEmail)
     }
 }

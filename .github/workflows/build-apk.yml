@@ -1,4 +1,4 @@
-name: Build Ferrox.apk (v0.1.0-beta Release)
+name: Build Ferrox.apk (v0.2.0-beta Release)
 
 on:
   push:

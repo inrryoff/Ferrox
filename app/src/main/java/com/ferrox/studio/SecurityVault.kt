@@ -90,4 +90,34 @@ class SecurityVault(context: Context) {
         if (stored.isNotEmpty()) return stored
         return BuildConfig.GEMINI_API_KEY.trim()
     }
+
+    fun effectiveApiKeyFor(provider: AiProvider): String {
+        if (provider == AiProvider.GEMINI) return effectiveGeminiKey()
+        return get(provider.vaultKeyName).trim()
+    }
+
+    fun effectiveBaseUrlFor(provider: AiProvider): String {
+        if (provider == AiProvider.CUSTOM) {
+            return get("CUSTOM_AI_BASE_URL").trim().ifEmpty { provider.defaultBaseUrl }
+        }
+        return provider.defaultBaseUrl
+    }
+
+    fun isProviderConfigured(provider: AiProvider): Boolean {
+        return when (provider) {
+            AiProvider.CUSTOM -> get("CUSTOM_AI_BASE_URL").isNotBlank() || get(provider.vaultKeyName).isNotBlank()
+            else -> effectiveApiKeyFor(provider).isNotBlank()
+        }
+    }
+
+    fun listExternalApiSecrets(): List<String> = listKeys().filter { it !in INTERNAL_SECRET_KEYS }
+
+    companion object {
+        val INTERNAL_SECRET_KEYS = setOf(
+            "GEMINI_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
+            "OPENROUTER_API_KEY", "GROQ_API_KEY", "CUSTOM_AI_API_KEY",
+            "CUSTOM_AI_BASE_URL", "GOOGLE_WEB_CLIENT_ID",
+            "GITHUB_OAUTH_CLIENT_ID", "OAUTH_GITHUB_ACCESS_TOKEN"
+        )
+    }
 }

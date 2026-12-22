@@ -1,5 +1,6 @@
 package com.ferrox.studio
 
+import androidx.annotation.Keep
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -12,8 +13,7 @@ data class CoreResult(
     val toolActions: List<String> = emptyList(),
     val traceLog: List<String> = emptyList(),
     val previewHtml: String? = null,
-    val retryable: Boolean = false,
-    val modelUsed: String = ""
+    val fallbackNeeded: Boolean = false
 )
 
 data class SearchHit(
@@ -22,9 +22,11 @@ data class SearchHit(
     val snippet: String
 )
 
+@Keep
 interface AiJniBridge {
     fun onProgress(stage: String, detail: String)
     fun handleSafTool(toolName: String, argsJson: String): String
+    fun confirmCommand(command: String, summary: String): String
 }
 
 object NativeCore {
@@ -53,6 +55,20 @@ object NativeCore {
     ): String
 
     @JvmStatic
+    private external fun callAiAgent(
+        provider: String,
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        systemInstruction: String,
+        historyJson: String,
+        workspaceDir: String,
+        prefixDir: String,
+        envJson: String,
+        bridgeObj: AiJniBridge?
+    ): String
+
+    @JvmStatic
     private external fun callGemini(
         apiKey: String,
         model: String,
@@ -76,6 +92,9 @@ object NativeCore {
     @JvmStatic
     private external fun exportZip(workspaceDir: String, outZipPath: String): String
 
+    @JvmStatic
+    private external fun syncMcpServers(prefixDir: String, serversJson: String): String
+
     suspend fun runCommand(
         workspaceDir: String,
         prefixDir: String,
@@ -89,6 +108,8 @@ object NativeCore {
     }
 
     suspend fun chatWithTools(
+        provider: String = "gemini",
+        baseUrl: String = AiProvider.GEMINI.defaultBaseUrl,
         apiKey: String,
         model: String,
         systemInstruction: String,
@@ -99,7 +120,9 @@ object NativeCore {
         bridge: AiJniBridge? = null
     ): CoreResult = withContext(Dispatchers.IO) {
         loadNativeIfNeeded()
-        val raw = callGemini(
+        val raw = callAiAgent(
+            provider,
+            baseUrl,
             apiKey,
             model,
             systemInstruction,
@@ -110,6 +133,11 @@ object NativeCore {
             bridge
         )
         parseResult(raw)
+    }
+
+    suspend fun discoverMcp(prefixDir: String, serversJson: String): CoreResult = withContext(Dispatchers.IO) {
+        loadNativeIfNeeded()
+        parseResult(syncMcpServers(prefixDir, serversJson))
     }
 
     suspend fun countTokens(text: String): Int = withContext(Dispatchers.IO) {
@@ -188,8 +216,7 @@ object NativeCore {
                     cwd = obj.optString("cwd", ""),
                     toolActions = actions,
                     traceLog = traces,
-                    previewHtml = preview,
-                    modelUsed = obj.optString("modelUsed", "")
+                    previewHtml = preview
                 )
             } else {
                 CoreResult(
@@ -197,8 +224,7 @@ object NativeCore {
                     output = obj.optString("error", obj.optString("output", "Erro no motor nativo.")),
                     cwd = obj.optString("cwd", ""),
                     traceLog = traces,
-                    retryable = obj.optBoolean("retryable", false),
-                    modelUsed = obj.optString("modelUsed", "")
+                    fallbackNeeded = obj.optBoolean("fallbackNeeded", false)
                 )
             }
         }.getOrElse {

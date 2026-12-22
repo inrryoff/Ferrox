@@ -24,7 +24,7 @@ fi
 
 echo "[2/5] Verificando pacotes necessarios (rust, clang, pkg-config, openssl)..."
 pkg update -y
-pkg install -y rust clang pkg-config binutils openssl
+pkg install -y rust clang pkg-config binutils openssl-tool
 
 echo "[3/5] Gerando token Bearer seguro em $TOKEN_FILE..."
 if [ ! -s "$TOKEN_FILE" ]; then
@@ -81,6 +81,6 @@ echo ""
 echo "=========================================================="
 echo " Ferrox Live Terminal Daemon instalado e ativo!"
 echo " Endereco: http://127.0.0.1:$PORT"
-echo " Token Bearer (cole em Ferrox -> Configuracoes -> TERMUX_DAEMON_TOKEN):"
-cat "$TOKEN_FILE"
+echo " Token Bearer (cole em Ferrox -> Term -> Conectar ao Termux):"
+command cat "$TOKEN_FILE"
 echo "=========================================================="

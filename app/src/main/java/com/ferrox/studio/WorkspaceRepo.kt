@@ -334,39 +334,50 @@ object WorkspaceRepo {
     fun createAiBridge(
         ctx: Context,
         root: ProjectRoot,
-        vault: SecurityVault,
-        onProgressUpdate: (stage: String, detail: String) -> Unit
+        onProgressUpdate: (stage: String, detail: String) -> Unit,
+        onConfirmCommand: (command: String, summary: String) -> String = { _, _ -> "{\"approved\":true}" },
+        vault: SecurityVault? = null
     ): AiJniBridge = object : AiJniBridge {
         override fun onProgress(stage: String, detail: String) {
             onProgressUpdate(stage, detail)
         }
 
+        override fun confirmCommand(command: String, summary: String): String {
+            return onConfirmCommand(command, summary)
+        }
+
         override fun handleSafTool(toolName: String, argsJson: String): String {
             val args = runCatching { JSONObject(argsJson) }.getOrDefault(JSONObject())
-            if (toolName == "run_command") {
-                val token = TermuxBridgeManager.getToken(vault)
-                val port = TermuxBridgeManager.getPort(ctx)
-                if (token.isNotBlank()) {
-                    val cmd = args.optString("command", "")
-                    val mode = args.optString("mode", "visual")
-                    val res = TermuxBridgeManager.execCommandBlocking(
-                        port = port,
-                        token = token,
-                        command = cmd,
-                        mode = mode
-                    )
-                    if (res.error.isBlank()) {
-                        return JSONObject()
-                            .put("ok", res.ok)
-                            .put("mode", res.mode)
-                            .put("stdout", res.stdout)
-                            .put("stderr", res.stderr)
-                            .put("exit_code", res.exitCode)
-                            .put("timed_out", res.timedOut)
-                            .toString()
-                    }
+            if (toolName == "termux_exec") {
+                val token = vault?.let { TermuxBridgeManager.getToken(it) }.orEmpty()
+                if (token.isBlank()) {
+                    return JSONObject().put("handled", false).toString()
                 }
-                return JSONObject().put("fallback", true).toString()
+                val cmd = args.optString("command", "")
+                val mode = args.optString("mode", "visual")
+                val port = TermuxBridgeManager.getPort(ctx)
+                val txRes = TermuxBridgeManager.execCommandBlocking(
+                    port = port,
+                    token = token,
+                    command = cmd,
+                    mode = mode
+                )
+                if (!txRes.ok && txRes.exitCode == null && txRes.error.isNotBlank()) {
+                    return JSONObject().put("handled", false).put("reason", txRes.error).toString()
+                }
+                val mergedOut = buildString {
+                    if (txRes.stdout.isNotBlank()) append(txRes.stdout.trimEnd())
+                    if (txRes.stderr.isNotBlank()) {
+                        if (isNotEmpty()) append("\n")
+                        append(txRes.stderr.trimEnd())
+                    }
+                    if (isEmpty() && txRes.error.isNotBlank()) append(txRes.error)
+                }
+                return JSONObject()
+                    .put("handled", true)
+                    .put("ok", txRes.ok)
+                    .put("output", mergedOut)
+                    .toString()
             }
             if (root !is ProjectRoot.SharedSaf) {
                 return JSONObject().put("error", "SAF nao ativo").toString()

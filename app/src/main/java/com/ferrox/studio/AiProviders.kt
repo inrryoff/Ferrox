@@ -206,8 +206,8 @@ object OrchestratorCodec {
 object AiCatalog {
     val modelsByProvider: Map<AiProvider, List<AiModelOption>> = linkedMapOf(
         AiProvider.GEMINI to listOf(
-            AiModelOption(AiProvider.GEMINI, "gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite", "Mais rapido e leve para edicao diaria"),
-            AiModelOption(AiProvider.GEMINI, "gemini-helium", "Gemini Helium", "Equilibrio entre velocidade e codigo"),
+            AiModelOption(AiProvider.GEMINI, "gemini-helium", "Gemini Helium", "Padrao recomendado: rapido e bom para codigo"),
+            AiModelOption(AiProvider.GEMINI, "gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite", "Mais leve para tarefas simples"),
             AiModelOption(AiProvider.GEMINI, "gemini-4-hydrogen", "Gemini 4 Hydrogen", "Raciocinio tecnico e depuracao"),
             AiModelOption(AiProvider.GEMINI, "gemini-4-neon", "Gemini 4 Neon", "Arquitetura multi-arquivos"),
             AiModelOption(AiProvider.GEMINI, "gemini-4-carbon", "Gemini 4 Carbon", "Maxima capacidade para projetos grandes")

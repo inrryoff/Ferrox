@@ -3,16 +3,17 @@
 -keep interface com.ferrox.studio.AiJniBridge { *; }
 -keep class * implements com.ferrox.studio.AiJniBridge { *; }
 
-# Preserve generic signatures and annotations for safe library reflection
--keepattributes Signature,InnerClasses,EnclosingMethod,*Annotation*
+# Keep Google Sign-In / Credential Manager / Drive AuthorizationClient classes
+-keep class com.google.android.libraries.identity.googleid.GoogleIdTokenCredential { *; }
+-keep class com.google.android.gms.auth.api.identity.** { *; }
+-keep class com.google.android.gms.common.api.** { *; }
 
-# Keep OkHttp WebSocket & platform hooks (consumer rules handle the rest)
+# Keep annotation metadata for R8 full mode safety
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+
+# OkHttp / Sora / Markwon warnings suppression (let R8 shrink unused classes)
 -dontwarn okhttp3.**
 -dontwarn okio.**
-
-# Sora Editor & Markwon rely on consumer rules shipped in their AARs
 -dontwarn io.github.rosemoe.sora.**
--keepclassmembers class io.github.rosemoe.sora.** {
-    public <init>(...);
-}
--keep class com.google.android.libraries.identity.googleid.GoogleIdTokenCredential { *; }
+-dontwarn io.noties.markwon.**
+-dontwarn androidx.credentials.**

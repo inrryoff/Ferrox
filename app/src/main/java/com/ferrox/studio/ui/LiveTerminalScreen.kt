@@ -134,6 +134,7 @@ fun LiveTerminalScreen(
     var ctrlArmed by remember { mutableStateOf(false) }
     var altArmed by remember { mutableStateOf(false) }
     var connectTrigger by remember { mutableIntStateOf(0) }
+    var wsGeneration by remember { mutableIntStateOf(0) }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var activeWs by remember { mutableStateOf<WebSocket?>(null) }
@@ -238,6 +239,8 @@ fun LiveTerminalScreen(
 
     LaunchedEffect(connectTrigger) {
         if (connectTrigger == 0) return@LaunchedEffect
+        val myGen = wsGeneration + 1
+        wsGeneration = myGen
         activeWs?.close(1000, "reconnecting")
         activeWs = null
         isConnected = false
@@ -273,6 +276,7 @@ fun LiveTerminalScreen(
                     listener = object : WebSocketListener() {
                         override fun onOpen(webSocket: WebSocket, response: Response) {
                             scope.launch(Dispatchers.Main) {
+                                if (myGen != wsGeneration) return@launch
                                 isConnected = true
                                 isConnecting = false
                                 useLocalTerminal = false
@@ -284,31 +288,39 @@ fun LiveTerminalScreen(
                         }
 
                         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                            if (myGen != wsGeneration) return
                             pushBase64ToWeb(bytes.toByteArray())
                         }
 
                         override fun onMessage(webSocket: WebSocket, text: String) {
+                            if (myGen != wsGeneration) return
                             pushBase64ToWeb(text.toByteArray(Charsets.UTF_8))
                         }
 
                         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                             scope.launch(Dispatchers.Main) {
+                                if (myGen != wsGeneration) return@launch
                                 isConnected = false
                                 isConnecting = false
                                 val code = response?.code
                                 statusLabel = "Desconectado"
-                                if (code == 401) {
-                                    connectError = "Chave invalida. Confira e tente novamente."
+                                if (code == 401 || code == 403) {
+                                    connectError = "Chave rejeitada pelo daemon (HTTP $code). Confira o token e tente novamente."
                                     showConnectDialog = true
                                 } else {
-                                    pushNoticeToWeb("[ferrox] Conexao encerrada: ${t.message ?: "offline"}")
-                                    connectError = "Nao foi possivel conectar ao Termux."
+                                    val detail = listOfNotNull(
+                                        code?.let { "HTTP $it" },
+                                        t.message?.takeIf { it.isNotBlank() } ?: t::class.java.simpleName
+                                    ).joinToString(" · ").ifBlank { "sem resposta" }
+                                    pushNoticeToWeb("[ferrox] Conexao encerrada: $detail")
+                                    connectError = "Falha ao conectar ao Termux ($detail)."
                                 }
                             }
                         }
 
                         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                             scope.launch(Dispatchers.Main) {
+                                if (myGen != wsGeneration) return@launch
                                 isConnected = false
                                 isConnecting = false
                                 statusLabel = "Desconectado"
@@ -696,7 +708,7 @@ fun LiveTerminalScreen(
                 port = newPort
                 TermuxBridgeManager.savePort(ctx, newPort)
                 if (newToken.isNotBlank()) {
-                    vault.put(TermuxBridgeManager.VAULT_TOKEN_KEY, newToken.trim())
+                    vault.put(TermuxBridgeManager.VAULT_TOKEN_KEY, newToken.replace(Regex("\\s+"), ""))
                     onTokenSaved()
                 }
                 showConnectDialog = false

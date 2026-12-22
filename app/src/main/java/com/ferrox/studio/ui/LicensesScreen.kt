@@ -63,7 +63,7 @@ private val OSS_CREDITS = listOf(
         name = "termux/termux-app (v0.118.3)",
         author = "Termux Contributors",
         license = "GNU GPLv3",
-        role = "Integracao externa via RUN_COMMAND Intent & Daemon Rust local (GPLv3).",
+        role = "Integracao opcional externa via RUN_COMMAND (sem embutir APK ou modulos do Termux).",
         url = "https://github.com/termux/termux-app"
     ),
     OssCredit(
@@ -138,7 +138,7 @@ fun TermsGplDialog(
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    "1. Licenca Livre (GNU GPLv3): Este aplicativo incorpora modulos do Termux e e distribuido sob a licenca GNU General Public License v3.0, sem garantias.",
+                    "1. Licenca Livre (GNU GPLv3): Este aplicativo e distribuido sob a licenca GNU General Public License v3.0, sem garantias. A integracao com Termux externo e opcional.",
                     color = TextSecondary,
                     fontSize = 12.5.sp,
                     lineHeight = 18.sp

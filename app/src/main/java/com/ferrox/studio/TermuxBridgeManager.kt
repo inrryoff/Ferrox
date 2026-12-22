@@ -82,7 +82,7 @@ object TermuxBridgeManager {
             .apply()
     }
 
-    fun getToken(vault: SecurityVault): String = vault.get(VAULT_TOKEN_KEY).trim()
+    fun getToken(vault: SecurityVault): String = vault.get(VAULT_TOKEN_KEY).replace(Regex("\\s+"), "")
 
     fun isTermuxInstalled(ctx: Context): Boolean {
         return runCatching {
@@ -344,5 +344,5 @@ object TermuxBridgeManager {
     }
 
     const val ONBOARDING_ONE_LINER =
-        "mkdir -p ~/.termux && (grep -q '^allow-external-apps' ~/.termux/termux.properties 2>/dev/null && sed -i 's/^allow-external-apps.*/allow-external-apps = true/' ~/.termux/termux.properties || echo 'allow-external-apps = true' >> ~/.termux/termux.properties) && termux-reload-settings && pkg update -y && pkg install -y rust clang pkg-config openssl && echo 'Agora rode: bash ~/GemAi-Studio/termux-daemon/install.sh'"
+        "mkdir -p ~/.termux && (grep -q '^allow-external-apps' ~/.termux/termux.properties 2>/dev/null && sed -i 's/^allow-external-apps.*/allow-external-apps = true/' ~/.termux/termux.properties || echo 'allow-external-apps = true' >> ~/.termux/termux.properties) && termux-reload-settings && pkg update -y && pkg install -y rust clang pkg-config openssl-tool && echo 'Agora rode: bash ~/Ferrox/termux-daemon/install.sh'"
 }

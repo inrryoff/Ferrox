@@ -8,6 +8,8 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.view.ViewTreeObserver
+import android.graphics.Rect
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.webkit.WebResourceRequest
@@ -19,11 +21,17 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.IntentSenderRequest
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,6 +43,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -56,6 +66,7 @@ import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
@@ -106,11 +117,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -122,6 +130,9 @@ import androidx.documentfile.provider.DocumentFile
 import com.ferrox.studio.ui.AccentAmber
 import com.ferrox.studio.ui.AccentCyan
 import com.ferrox.studio.ui.AccentEmerald
+import com.ferrox.studio.ui.AccentRust
+import com.ferrox.studio.ui.AccentRustBright
+import com.ferrox.studio.ui.AccentYellow
 import com.ferrox.studio.ui.AppReadyPopupDialog
 import com.ferrox.studio.ui.CanvasBg
 import com.ferrox.studio.ui.CardBorder
@@ -141,7 +152,9 @@ import com.ferrox.studio.ui.SurfaceBg
 import com.ferrox.studio.ui.TermsGplDialog
 import com.ferrox.studio.ui.TextPrimary
 import com.ferrox.studio.ui.TextSecondary
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -153,6 +166,12 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+
+private data class PendingCommandApproval(
+    val command: String,
+    val summary: String,
+    val deferred: CompletableDeferred<String>
+)
 
 private enum class Tab(val label: String, val icon: ImageVector) {
     CHAT("Chat", Icons.Default.AutoAwesome),
@@ -216,7 +235,20 @@ private fun extForLang(lang: String): String = when (lang.lowercase()) {
     else -> "txt"
 }
 
-private fun buildEnvMap(vault: SecurityVault): Map<String, String> {
+private fun isDestructiveCommand(cmd: String): Boolean {
+    val lower = cmd.lowercase()
+    return lower.contains("rm -rf") || lower.contains("rm -fr") || lower.contains("mkfs") ||
+        lower.contains("dd if=") || lower.contains("chmod -r") || lower.contains("> /dev/") ||
+        lower.contains("git reset --hard") || lower.contains("git clean -fd") || lower.contains(":(){")
+}
+
+private suspend fun buildQuickWorkspaceSnapshot(ctx: Context, root: ProjectRoot): String = withContext(Dispatchers.IO) {
+    val entries = runCatching { WorkspaceRepo.listEntries(ctx, root, "") }.getOrDefault(emptyList())
+    if (entries.isEmpty()) return@withContext "(workspace vazio)"
+    entries.take(30).joinToString(", ") { e -> if (e.isDirectory) "${e.name}/" else "${e.name} (${e.sizeBytes}B)" }
+}
+
+private fun buildEnvMap(vault: SecurityVault, account: GoogleAccountSummary? = null): Map<String, String> {
     return runCatching {
         val obj = JSONObject(vault.exportEnvJson())
         val map = mutableMapOf<String, String>()
@@ -224,6 +256,13 @@ private fun buildEnvMap(vault: SecurityVault): Map<String, String> {
             if (!k.contains("TOKEN") && !k.contains("KEY") && !k.contains("SECRET") && !k.contains("PASSWORD")) {
                 map[k] = obj.optString(k, "")
             }
+        }
+        if (account != null) {
+            val safeName = account.displayName.replace("\n", " ").trim().ifEmpty { account.email }
+            map["GIT_AUTHOR_NAME"] = safeName
+            map["GIT_AUTHOR_EMAIL"] = account.email
+            map["GIT_COMMITTER_NAME"] = safeName
+            map["GIT_COMMITTER_EMAIL"] = account.email
         }
         map
     }.getOrDefault(emptyMap())
@@ -264,15 +303,15 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
     }
 
     var activeTab by remember { mutableStateOf(Tab.CHAT) }
+    var activeProvider by remember {
+        val savedProv = appPrefs.getString("active_provider", AiProvider.GEMINI.id) ?: AiProvider.GEMINI.id
+        mutableStateOf(AiProvider.fromId(savedProv))
+    }
     var activeModel by remember {
         mutableStateOf(appPrefs.getString("active_model", "gemini-helium") ?: "gemini-helium")
     }
-    var fallbackEnabled by remember {
-        mutableStateOf(appPrefs.getBoolean("fallback_enabled", false))
-    }
-    var fallbackModelsRaw by remember {
-        mutableStateOf(appPrefs.getString("fallback_models_raw", "") ?: "")
-    }
+    var autoApproveSessionCommands by remember { mutableStateOf(false) }
+    var pendingCommandApproval by remember { mutableStateOf<PendingCommandApproval?>(null) }
     var customInstruction by remember {
         mutableStateOf(appPrefs.getString("custom_instruction", "") ?: "")
     }
@@ -281,6 +320,15 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
         mutableStateOf(runCatching { SkillMode.valueOf(saved) }.getOrDefault(SkillMode.ANDROID))
     }
     var showSettingsOverlay by remember { mutableStateOf(false) }
+    var modelMenuOpen by remember { mutableStateOf(false) }
+    var cascadeList by remember {
+        mutableStateOf(OrchestratorCodec.decodeCascade(appPrefs.getString("cascade_queue", "") ?: ""))
+    }
+    var mcpServers by remember {
+        mutableStateOf(OrchestratorCodec.decodeMcpServers(appPrefs.getString("mcp_servers", "") ?: ""))
+    }
+    var mcpStatus by remember { mutableStateOf("") }
+    var mcpBusy by remember { mutableStateOf(false) }
 
     // Active project root (Internal OR Shared SAF directory without copying!)
     var projectRoot by remember { mutableStateOf<ProjectRoot>(ProjectRoot.Internal(internalWorkspace)) }
@@ -330,6 +378,7 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
     }
 
     fun startNewSession() {
+        autoApproveSessionCommands = false
         currentSessionId = UUID.randomUUID().toString()
         messages.clear()
         expandedTraceMsgIndices = emptySet()
@@ -413,9 +462,63 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
 
     // Vault & OAuth & $PREFIX pkg state
     var vaultKeys by remember { mutableStateOf<List<String>>(emptyList()) }
-    var deviceCode by remember { mutableStateOf<GitHubDeviceCode?>(null) }
-    var deviceFlowBusy by remember { mutableStateOf(false) }
-    var devicePollJob by remember { mutableStateOf<Job?>(null) }
+    var driveStatus by remember { mutableStateOf("") }
+    var driveBusy by remember { mutableStateOf(false) }
+    var driveZipList by remember { mutableStateOf<List<DriveBackupItem>>(emptyList()) }
+    var showDriveZipDialog by remember { mutableStateOf(false) }
+    var pendingDriveAction by remember { mutableStateOf<(suspend (String) -> Unit)?>(null) }
+
+    LaunchedEffect(account?.email, account?.displayName) {
+        if (account != null) {
+            withContext(Dispatchers.IO) { GoogleDriveHelper.syncGitIdentity(internalWorkspace, account) }
+        }
+    }
+
+    val driveConsentLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { res ->
+        val action = pendingDriveAction
+        pendingDriveAction = null
+        val tokRes = GoogleDriveHelper.tokenFromConsentIntent(ctx, res.resultCode, res.data)
+        tokRes.onSuccess { token ->
+            if (action != null) {
+                scope.launch {
+                    driveBusy = true
+                    try { action(token) } finally { driveBusy = false }
+                }
+            }
+        }.onFailure { err ->
+            driveBusy = false
+            driveStatus = err.message ?: "Autorizacao cancelada."
+            Toast.makeText(ctx, driveStatus, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun runWithDriveToken(block: suspend (String) -> Unit) {
+        if (account == null) {
+            Toast.makeText(ctx, "Entre com sua conta Google primeiro.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (driveBusy) return
+        driveBusy = true
+        scope.launch {
+            when (val auth = GoogleDriveHelper.authorizeDrive(ctx)) {
+                is DriveAuthOutcome.Token -> {
+                    try { block(auth.accessToken) } finally { driveBusy = false }
+                }
+                is DriveAuthOutcome.NeedsConsent -> {
+                    pendingDriveAction = block
+                    driveBusy = false
+                    driveConsentLauncher.launch(IntentSenderRequest.Builder(auth.intentSender).build())
+                }
+                is DriveAuthOutcome.Error -> {
+                    driveBusy = false
+                    driveStatus = auth.message
+                    Toast.makeText(ctx, auth.message, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
@@ -427,7 +530,7 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                     "# Ferrox v0.1.0-beta\n\n" +
                         "IDE Android nativa criada por **Inrry Castro (inrryoff)** sob **GNU GPLv3**.\n" +
                         "- Editor: **Sora Editor** com cores de sintaxe + painel lateral\n" +
-                        "- Terminal: **Live Terminal Hibrido** via Termux oficial (`127.0.0.1` HTTP/WebSocket + Bearer token)\n" +
+                        "- Terminal: **Termux Live (hibrido, opcional)** + **terminal padrao local** (shell, git, tar, zip, unzip, diff, grep, find, curl, wget)\n" +
                         "- Diretorio Compartilhado: **SAF nativo sem limite ou copia pesada**\n" +
                         "- Seguranca: **Keystore AES-256-GCM** + **GitHub Device Flow & Google GMS**\n"
                 )
@@ -441,15 +544,11 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                 vaultKeys = loadedKeys
             }
             NativeCore.ensureLoaded()
-            if (TermuxBridgeManager.getToken(vault).isNotBlank()) {
-                val port = TermuxBridgeManager.getPort(ctx)
-                if (!TermuxBridgeManager.checkHealth(port).online && TermuxBridgeManager.isTermuxInstalled(ctx)) {
-                    TermuxBridgeManager.startDaemonViaRunCommand(ctx, port)
-                }
-            }
+            val encodedMcp = OrchestratorCodec.encodeMcpServers(mcpServers)
+            val syncRes = NativeCore.discoverMcp(prefixDir.absolutePath, encodedMcp)
+            withContext(Dispatchers.Main) { if (syncRes.ok) mcpStatus = syncRes.output }
         }
     }
-    var oauthStatus by remember { mutableStateOf("") }
     var pkgStatus by remember { mutableStateOf("") }
     var pkgBusy by remember { mutableStateOf(false) }
 
@@ -557,11 +656,23 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
     fun sendChat(prompt: String) {
         val clean = prompt.trim()
         if (clean.isEmpty() || chatBusy) return
-        val apiKey = vault.effectiveGeminiKey()
-        if (apiKey.isEmpty()) {
+
+        val (validActive, rejectMsg) = AiAdmissionFilter.validateModel(activeModel)
+        if (!validActive) {
+            messages += ChatEntry(role = "model", text = rejectMsg ?: "Modelo invalido.", isError = true)
+            persistCurrentSession()
+            return
+        }
+
+        val rawCandidates = listOf(CascadeCandidate(activeProvider, activeModel)) + cascadeList
+        val candidates = rawCandidates.distinct().filter { cand ->
+            AiAdmissionFilter.validateModel(cand.model).first &&
+                (cand.provider == AiProvider.CUSTOM || vault.effectiveApiKeyFor(cand.provider).isNotEmpty())
+        }
+        if (candidates.isEmpty()) {
             messages += ChatEntry(
                 role = "model",
-                text = "Nenhuma chave `GEMINI_API_KEY` configurada no Cofre. Toque abaixo para adicionar sua chave.",
+                text = "Nenhuma chave configurada para **${activeProvider.displayName}** (ou fila de fallback). Abra a engrenagem -> IA Online / IA Local.",
                 isError = true
             )
             persistCurrentSession()
@@ -571,24 +682,9 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
         messages += ChatEntry("user", clean)
         chatInput = ""
         chatBusy = true
-        val userFallbacks = if (fallbackEnabled) {
-            fallbackModelsRaw
-                .split(",", "\n", ";")
-                .map { it.trim() }
-                .filter { it.isNotEmpty() && !it.equals(activeModel, ignoreCase = true) }
-                .distinctBy { it.lowercase() }
-        } else {
-            emptyList()
-        }
-        val modelsToTry = listOf(activeModel) + userFallbacks
-
-        liveStatus = "Iniciando $activeModel (${skillMode.shortTitle})..."
+        liveStatus = "Analisando projeto (${skillMode.shortTitle})..."
         liveTrace.clear()
-        if (modelsToTry.size > 1) {
-            liveTrace.add("[init] Ordem configurada: ${modelsToTry.joinToString(" -> ")}")
-        } else {
-            liveTrace.add("[init] $liveStatus")
-        }
+        liveTrace.add(if (candidates.size > 1) "[init] Fila: ${candidates.joinToString(" -> ") { it.model }}" else "[init] Modelo: ${candidates.first().model}")
         liveTraceExpanded = false
         persistCurrentSession()
 
@@ -597,85 +693,109 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
             messages.filterNot { it.isError }.takeLast(14).forEach { m ->
                 hist.put(JSONObject().put("role", m.role).put("text", m.text))
             }
+            val wsSnapshot = buildQuickWorkspaceSnapshot(ctx, projectRoot)
+            val extSecretNames = vault.listExternalApiSecrets()
+            val termSummary = "Local: shell, git, tar, zip, unzip, gzip, gunzip, diff, sha256sum, grep, find, curl, wget · Compiladores: somente via Termux externo conectado"
             val sys = CodingSkills.buildSystemInstruction(
                 mode = skillMode,
                 hardware = hardwareInfo,
                 projectRoot = projectRoot,
-                customInstruction = customInstruction
+                customInstruction = customInstruction,
+                workspaceSnapshot = wsSnapshot,
+                availableApiKeys = extSecretNames,
+                terminalSummary = termSummary
             )
-            val envJson = vault.exportEnvJson()
-            val bridge = WorkspaceRepo.createAiBridge(ctx, projectRoot, vault) { stage, detail ->
-                scope.launch(Dispatchers.Main) {
-                    liveStatus = detail
-                    liveTrace.add("[$stage] $detail")
-                }
-            }
 
-            var finalRes: CoreResult? = null
-            var usedModel = activeModel
-            val fullTrace = mutableListOf<String>()
-            fullTrace.addAll(liveTrace)
-
-            for ((idx, candidate) in modelsToTry.withIndex()) {
-                if (modelsToTry.size > 1) {
-                    val stepMsg = "[cascata ${idx + 1}/${modelsToTry.size}] Tentando $candidate..."
-                    liveStatus = stepMsg
-                    liveTrace.add(stepMsg)
-                    fullTrace.add(stepMsg)
+            val bridge = WorkspaceRepo.createAiBridge(
+                ctx = ctx,
+                root = projectRoot,
+                vault = vault,
+                onProgressUpdate = { stage, detail ->
+                    scope.launch(Dispatchers.Main) {
+                        liveStatus = detail
+                        liveTrace.add("[$stage] $detail")
+                    }
+                },
+                onConfirmCommand = { cmd, summary ->
+                    val dangerous = isDestructiveCommand(cmd)
+                    if (autoApproveSessionCommands && !dangerous) {
+                        JSONObject().put("approved", true).toString()
+                    } else {
+                        val warnSummary = if (dangerous) "[ALERTA DE AUDITORIA] Comando potencialmente destrutivo! $summary" else summary
+                        val deferred = CompletableDeferred<String>()
+                        scope.launch(Dispatchers.Main) {
+                            pendingCommandApproval = PendingCommandApproval(cmd, warnSummary, deferred)
+                        }
+                        runBlocking { deferred.await() }
+                    }
                 }
-                val attempt = NativeCore.chatWithTools(
-                    apiKey = apiKey,
-                    model = candidate,
+            )
+
+            val envJsonStr = vault.exportEnvJson()
+            val wsPath = projectRoot.enginePath()
+            val pxPath = prefixDir.absolutePath
+            var winnerRes: CoreResult? = null
+            var winnerCand: CascadeCandidate? = null
+            var lastErrorMsg = ""
+
+            for ((idx, cand) in candidates.withIndex()) {
+                liveStatus = "Executando com ${cand.provider.displayName} · ${cand.model}..."
+                liveTrace.add("[cascade#${idx + 1}] ${cand.provider.id}:${cand.model}")
+                val res = NativeCore.chatWithTools(
+                    provider = cand.provider.id,
+                    baseUrl = vault.effectiveBaseUrlFor(cand.provider),
+                    apiKey = vault.effectiveApiKeyFor(cand.provider),
+                    model = cand.model,
                     systemInstruction = sys,
                     historyJson = hist.toString(),
-                    workspaceDir = projectRoot.enginePath(),
-                    prefixDir = prefixDir.absolutePath,
-                    envJson = envJson,
+                    workspaceDir = wsPath,
+                    prefixDir = pxPath,
+                    envJson = envJsonStr,
                     bridge = bridge
                 )
-                fullTrace.addAll(attempt.traceLog)
-                if (attempt.ok) {
-                    finalRes = attempt
-                    usedModel = attempt.modelUsed.ifBlank { candidate }
+                if (res.ok) {
+                    winnerRes = res
+                    winnerCand = cand
                     break
                 }
-                finalRes = attempt
-                usedModel = attempt.modelUsed.ifBlank { candidate }
-                val hasNext = idx < modelsToTry.lastIndex
-                if (!attempt.retryable || !hasNext) {
-                    if (!attempt.retryable && hasNext) {
-                        val stopMsg = "[fallback] Interrompido em $candidate (erro nao recuperavel pela troca de modelo)."
-                        liveTrace.add(stopMsg)
-                        fullTrace.add(stopMsg)
-                    }
+                lastErrorMsg = res.output
+                if (res.fallbackNeeded && idx < candidates.lastIndex) {
+                    liveTrace.add("[fallback] ${cand.model} falhou (${res.output.take(120)}) -> proximo da fila")
+                } else {
+                    liveTrace.add("[erro] ${cand.model}: ${res.output.take(160)}")
                     break
                 }
-                val fbMsg = "[fallback] $candidate falhou (${attempt.output.take(100)}). Indo para ${modelsToTry[idx + 1]}..."
-                liveStatus = fbMsg
-                liveTrace.add(fbMsg)
-                fullTrace.add(fbMsg)
             }
 
-            val res = finalRes ?: CoreResult(false, "Nenhum modelo respondeu.")
-            val combinedTrace = if (fullTrace.isNotEmpty()) fullTrace else liveTrace.toList()
-            messages += ChatEntry(
-                role = "model",
-                text = res.output,
-                actions = res.toolActions,
-                traceLog = combinedTrace,
-                previewHtml = res.previewHtml,
-                isError = !res.ok,
-                modelUsed = usedModel
-            )
-            if (res.toolActions.isNotEmpty()) refreshFiles()
-            if (!res.previewHtml.isNullOrBlank()) {
-                previewTitle = "index.html"
-                previewHtml = res.previewHtml
-                showPreviewCode = false
-                previewReloadKey += 1
-                previewUpdateCounter += 1
-                pendingCelebrationKey = previewUpdateCounter
-                pendingCelebrationSummary = extractAiSummary(res.output)
+            if (winnerRes != null && winnerCand != null) {
+                val combinedTrace = if (winnerRes.traceLog.isNotEmpty()) winnerRes.traceLog else liveTrace.toList()
+                val signedOutput = winnerRes.output.trimEnd() +
+                    "\n\n---\n⚡ *Executado com ${winnerCand.provider.displayName} · ${winnerCand.model}*"
+                messages += ChatEntry(
+                    role = "model",
+                    text = signedOutput,
+                    actions = winnerRes.toolActions,
+                    traceLog = combinedTrace,
+                    previewHtml = winnerRes.previewHtml,
+                    isError = false
+                )
+                if (winnerRes.toolActions.isNotEmpty()) refreshFiles()
+                if (!winnerRes.previewHtml.isNullOrBlank()) {
+                    previewTitle = "index.html"
+                    previewHtml = winnerRes.previewHtml
+                    showPreviewCode = false
+                    previewReloadKey += 1
+                    previewUpdateCounter += 1
+                    pendingCelebrationKey = previewUpdateCounter
+                    pendingCelebrationSummary = extractAiSummary(winnerRes.output)
+                }
+            } else {
+                messages += ChatEntry(
+                    role = "model",
+                    text = "Todos os modelos da cascata falharam. Ultimo erro: $lastErrorMsg",
+                    traceLog = liveTrace.toList(),
+                    isError = true
+                )
             }
             persistCurrentSession()
             chatBusy = false
@@ -705,6 +825,23 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
             }
         }
     }
+
+    val rootView = LocalView.current
+    var isImeOpen by remember { mutableStateOf(false) }
+    DisposableEffect(rootView) {
+        val listener = ViewTreeObserver.OnGlobalLayoutListener {
+            val rect = Rect()
+            rootView.getWindowVisibleDisplayFrame(rect)
+            val screenH = rootView.rootView.height
+            val kbH = screenH - rect.bottom
+            isImeOpen = screenH > 0 && kbH > screenH * 0.15
+        }
+        rootView.viewTreeObserver.addOnGlobalLayoutListener(listener)
+        onDispose {
+            runCatching { rootView.viewTreeObserver.removeOnGlobalLayoutListener(listener) }
+        }
+    }
+    val hideBottomBarForIme = isImeOpen && (activeTab == Tab.TERM || activeTab == Tab.EDITOR)
 
     Scaffold(
         modifier = Modifier
@@ -740,32 +877,67 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                     )
                 }
                 Spacer(Modifier.width(10.dp))
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .semantics { contentDescription = "Abrir configuracoes. Modelo ativo $activeModel" }
-                        .clickable { showSettingsOverlay = true }
-                ) {
-                    Text(
-                        "Ferrox",
-                        color = TextPrimary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        maxLines = 1
-                    )
-                    Text(
-                        "v0.1.0-beta · $activeModel · ${skillMode.shortTitle}",
-                        color = AccentCyan,
-                        fontSize = 10.5.sp,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                Box(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.fillMaxWidth().clickable { modelMenuOpen = true }) {
+                        Text("Ferrox", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "${activeProvider.displayName} · $activeModel",
+                                color = AccentCyan, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Icon(Icons.Default.ExpandMore, contentDescription = "Trocar modelo", tint = AccentCyan, modifier = Modifier.size(14.dp))
+                        }
+                    }
+                    DropdownMenu(expanded = modelMenuOpen, onDismissRequest = { modelMenuOpen = false }, containerColor = SurfaceBg) {
+                        val sortedProviders = AiProvider.entries.sortedByDescending { prov ->
+                            vaultKeys.contains(prov.vaultKeyName) || (prov == AiProvider.CUSTOM && vaultKeys.contains("CUSTOM_AI_BASE_URL"))
+                        }
+                        sortedProviders.forEach { prov ->
+                            val isConfigured = vaultKeys.contains(prov.vaultKeyName) || (prov == AiProvider.CUSTOM && vaultKeys.contains("CUSTOM_AI_BASE_URL"))
+                            val models = (AiCatalog.modelsByProvider[prov] ?: emptyList()).filter { AiAdmissionFilter.validateModel(it.id).first }
+                            DropdownMenuItem(
+                                enabled = false,
+                                text = {
+                                    Text(
+                                        if (isConfigured) prov.displayName else "${prov.displayName} (Sem chave)",
+                                        color = if (isConfigured) AccentYellow else TextSecondary.copy(alpha = 0.45f),
+                                        fontSize = 11.sp, fontWeight = FontWeight.Bold
+                                    )
+                                },
+                                onClick = {}
+                            )
+                            models.forEach { opt ->
+                                val isCurrent = activeProvider == prov && activeModel == opt.id
+                                DropdownMenuItem(
+                                    enabled = isConfigured || prov == AiProvider.CUSTOM,
+                                    text = {
+                                        Text(
+                                            opt.title,
+                                            color = when {
+                                                !isConfigured && prov != AiProvider.CUSTOM -> TextSecondary.copy(alpha = 0.4f)
+                                                isCurrent -> AccentEmerald
+                                                else -> TextPrimary
+                                            },
+                                            fontSize = 12.5.sp
+                                        )
+                                    },
+                                    trailingIcon = if (isCurrent) { { Icon(Icons.Default.Check, null, tint = AccentEmerald, modifier = Modifier.size(15.dp)) } } else null,
+                                    onClick = {
+                                        modelMenuOpen = false
+                                        activeProvider = prov
+                                        activeModel = opt.id
+                                        appPrefs.edit().putString("active_provider", prov.id).putString("active_model", opt.id).apply()
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
 
                 // Circular Google Account Avatar + Menu
                 Box {
-                    IconButton(onClick = { accountMenuOpen = true }, modifier = Modifier.size(48.dp)) {
+                    IconButton(onClick = { accountMenuOpen = true }, modifier = Modifier.size(36.dp)) {
                         if (avatarBitmap != null) {
                             Image(
                                 bitmap = avatarBitmap!!.asImageBitmap(),
@@ -786,7 +958,7 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                             ) {
                                 Text(
                                     account!!.displayName.firstOrNull()?.uppercase() ?: "G",
-                                    color = Color(0xFF052E1E),
+                                    color = Color(0xFF1F0D04),
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 13.sp
                                 )
@@ -838,7 +1010,7 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                             )
                         } else {
                             DropdownMenuItem(
-                                text = { Text("Entrar com Google (GMS)", color = AccentEmerald) },
+                                text = { Text("Entrar com Google", color = AccentEmerald) },
                                 leadingIcon = { Icon(Icons.Default.AccountCircle, null, tint = AccentEmerald) },
                                 onClick = {
                                     accountMenuOpen = false
@@ -859,7 +1031,7 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                 }
 
                 // Gear Icon -> Full-Screen Settings Overlay
-                IconButton(onClick = { showSettingsOverlay = true }, modifier = Modifier.size(48.dp)) {
+                IconButton(onClick = { showSettingsOverlay = true }, modifier = Modifier.size(36.dp)) {
                     Icon(
                         Icons.Default.Settings,
                         contentDescription = "Configuracoes e Cofre",
@@ -870,6 +1042,7 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
             }
         },
         bottomBar = {
+            if (!hideBottomBarForIme) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -879,15 +1052,15 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                 horizontalArrangement = Arrangement.SpaceEvenly
             ) {
                 Tab.entries.forEach { tab ->
-                    val isSelected = activeTab == tab
+                    val selected = activeTab == tab
                     Column(
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .semantics {
                                 role = Role.Tab
-                                selected = isSelected
-                                contentDescription = tab.label
+                                this.selected = selected
                             }
                             .clickable { activeTab = tab }
                             .padding(vertical = 5.dp),
@@ -896,19 +1069,20 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                         Icon(
                             tab.icon,
                             contentDescription = tab.label,
-                            tint = if (isSelected) AccentEmerald else TextSecondary,
+                            tint = if (selected) AccentEmerald else TextSecondary,
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
                             tab.label,
-                            color = if (isSelected) AccentEmerald else TextSecondary,
+                            color = if (selected) AccentEmerald else TextSecondary,
                             fontSize = 10.sp,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                             maxLines = 1,
                             softWrap = false
                         )
                     }
                 }
+            }
             }
         }
     ) { padding ->
@@ -951,7 +1125,7 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                             ) {
                                 Icon(Icons.Default.Add, null, tint = AccentEmerald, modifier = Modifier.size(14.dp))
-                                Text(" Nova", color = AccentEmerald, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                Text(" Novo App", color = AccentEmerald, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
 
@@ -1007,7 +1181,7 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                                             when {
                                                 isUser -> "Voce"
                                                 msg.isError -> "Aviso da API / Conexao"
-                                                else -> "Ferrox (${msg.modelUsed.ifBlank { activeModel }})"
+                                                else -> "Ferrox ($activeModel)"
                                             },
                                             color = when {
                                                 isUser -> AccentCyan
@@ -1109,8 +1283,8 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                                                 colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald),
                                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                                             ) {
-                                                Icon(Icons.Default.Visibility, null, tint = Color(0xFF052E1E), modifier = Modifier.size(15.dp))
-                                                Text("  Abrir Preview HTML", color = Color(0xFF052E1E), fontSize = 12.sp)
+                                                Icon(Icons.Default.Visibility, null, tint = Color(0xFF1F0D04), modifier = Modifier.size(15.dp))
+                                                Text("  Abrir Preview HTML", color = Color(0xFF1F0D04), fontSize = 12.sp)
                                             }
                                         }
                                     }
@@ -1211,7 +1385,7 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                                 Icon(
                                     Icons.AutoMirrored.Filled.Send,
                                     contentDescription = "Enviar",
-                                    tint = if (!chatBusy && chatInput.isNotBlank()) Color(0xFF052E1E) else TextSecondary
+                                    tint = if (!chatBusy && chatInput.isNotBlank()) Color(0xFF1F0D04) else TextSecondary
                                 )
                             }
                         }
@@ -1266,7 +1440,8 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                         },
                         onPreviewHtml = { html ->
                             openPreview(editorPath?.ifBlank { "editor.html" } ?: "editor.html", html)
-                        }
+                        },
+                        onBackToChat = { activeTab = Tab.CHAT }
                     )
                 }
 
@@ -1343,8 +1518,8 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                                 colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                             ) {
-                                Icon(Icons.Default.FolderShared, null, tint = Color(0xFF052E1E), modifier = Modifier.size(15.dp))
-                                Text(" Abrir Pasta", color = Color(0xFF052E1E), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                Icon(Icons.Default.FolderShared, null, tint = Color(0xFF1F0D04), modifier = Modifier.size(15.dp))
+                                Text(" Abrir Pasta", color = Color(0xFF1F0D04), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                             }
                             OutlinedButton(
                                 onClick = { pickFiles.launch(arrayOf("*/*")) },
@@ -1691,8 +1866,8 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                                 colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                             ) {
-                                Icon(Icons.Default.Add, null, tint = Color(0xFF052E1E), modifier = Modifier.size(15.dp))
-                                Text(" Nova", color = Color(0xFF052E1E), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Icon(Icons.Default.Add, null, tint = Color(0xFF1F0D04), modifier = Modifier.size(15.dp))
+                                Text(" Novo App", color = Color(0xFF1F0D04), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
 
@@ -1823,7 +1998,7 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald)
                 ) {
-                    Text("Criar", color = Color(0xFF052E1E), fontWeight = FontWeight.SemiBold)
+                    Text("Criar", color = Color(0xFF1F0D04), fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
@@ -1842,33 +2017,191 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
         )
     }
 
+
+    // Dialog interativo de confirmacao de comando pela IA
+    pendingCommandApproval?.let { req ->
+        var alternativeReply by remember(req) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = {
+                pendingCommandApproval = null
+                req.deferred.complete(
+                    JSONObject()
+                        .put("approved", false)
+                        .put("user_feedback", "Comando recusado pelo usuario.")
+                        .toString()
+                )
+            },
+            containerColor = SurfaceBg,
+            title = {
+                Text(
+                    "Executar comando no terminal?",
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.5.sp
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(CanvasBg)
+                            .border(1.dp, CardBorder, RoundedCornerShape(8.dp))
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            text = req.command,
+                            color = AccentCyan,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp
+                        )
+                    }
+                    Text(
+                        text = req.summary.ifBlank { "A IA solicitou executar este comando no workspace." },
+                        color = TextSecondary,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp
+                    )
+                    OutlinedTextField(
+                        value = alternativeReply,
+                        onValueChange = { alternativeReply = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 2,
+                        maxLines = 4,
+                        label = { Text("Responder ou pedir outra coisa no lugar", fontSize = 11.sp) },
+                        placeholder = { Text("Ex: Use outro comando ou explique antes...", fontSize = 11.5.sp) }
+                    )
+                    if (alternativeReply.isNotBlank()) {
+                        Button(
+                            onClick = {
+                                val reply = alternativeReply.trim()
+                                pendingCommandApproval = null
+                                req.deferred.complete(
+                                    JSONObject()
+                                        .put("approved", false)
+                                        .put("user_feedback", reply)
+                                        .toString()
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = ElevatedBg)
+                        ) {
+                            Text("Enviar resposta no lugar do comando", color = TextPrimary, fontSize = 12.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            pendingCommandApproval = null
+                            req.deferred.complete(
+                                JSONObject()
+                                    .put("approved", false)
+                                    .put(
+                                        "user_feedback",
+                                        alternativeReply.trim().ifBlank { "Comando recusado pelo usuario." }
+                                    )
+                                    .toString()
+                            )
+                        },
+                        border = androidx.compose.foundation.BorderStroke(1.dp, HairlineBorder),
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                    ) {
+                        Text("Recusar", color = TextSecondary, fontSize = 11.5.sp, maxLines = 1)
+                    }
+                    Button(
+                        onClick = {
+                            pendingCommandApproval = null
+                            req.deferred.complete(JSONObject().put("approved", true).toString())
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentYellow),
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                    ) {
+                        Text("Aceitar", color = Color(0xFF1F1400), fontWeight = FontWeight.Bold, fontSize = 11.5.sp, maxLines = 1)
+                    }
+                    Button(
+                        onClick = {
+                            autoApproveSessionCommands = true
+                            pendingCommandApproval = null
+                            req.deferred.complete(JSONObject().put("approved", true).toString())
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentRust),
+                        modifier = Modifier.weight(1.25f),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                    ) {
+                        Text("Aceitar tudo", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.5.sp, maxLines = 1)
+                    }
+                }
+            }
+        )
+    }
+
     // Full-screen Gear Settings Overlay
     if (showSettingsOverlay) {
         SettingsOverlay(
+            activeProvider = activeProvider,
             activeModel = activeModel,
-            fallbackEnabled = fallbackEnabled,
-            fallbackModelsRaw = fallbackModelsRaw,
             customInstruction = customInstruction,
             vaultKeys = vaultKeys,
+            cascadeList = cascadeList,
+            mcpServers = mcpServers,
+            mcpStatus = mcpStatus,
+            mcpBusy = mcpBusy,
             account = account,
-            oauthStatus = oauthStatus,
-            deviceCode = deviceCode,
-            deviceFlowBusy = deviceFlowBusy,
+            driveStatus = driveStatus,
+            driveBusy = driveBusy,
             prefixPath = prefixDir.absolutePath,
             pkgStatus = pkgStatus,
             pkgBusy = pkgBusy,
-            onSelectModel = { mdl ->
+            onSelectProviderAndModel = { prov, mdl ->
+                activeProvider = prov
                 activeModel = mdl
-                appPrefs.edit().putString("active_model", mdl).apply()
-                Toast.makeText(ctx, "Modelo ativo: $mdl", Toast.LENGTH_SHORT).show()
+                appPrefs.edit().putString("active_provider", prov.id).putString("active_model", mdl).apply()
+                Toast.makeText(ctx, "Ativo: ${prov.displayName} · $mdl", Toast.LENGTH_SHORT).show()
             },
-            onChangeFallbackEnabled = { enabled ->
-                fallbackEnabled = enabled
-                appPrefs.edit().putBoolean("fallback_enabled", enabled).apply()
+            onUpdateCascade = { nextList ->
+                cascadeList = nextList
+                appPrefs.edit().putString("cascade_queue", OrchestratorCodec.encodeCascade(nextList)).apply()
             },
-            onChangeFallbackModelsRaw = { raw ->
-                fallbackModelsRaw = raw
-                appPrefs.edit().putString("fallback_models_raw", raw).apply()
+            onSaveMcpServer = { srv ->
+                val updated = mcpServers.filterNot { it.id == srv.id } + srv
+                mcpServers = updated
+                val enc = OrchestratorCodec.encodeMcpServers(updated)
+                appPrefs.edit().putString("mcp_servers", enc).apply()
+                scope.launch {
+                    mcpBusy = true
+                    mcpStatus = NativeCore.discoverMcp(prefixDir.absolutePath, enc).output
+                    mcpBusy = false
+                }
+            },
+            onRemoveMcpServer = { id ->
+                val updated = mcpServers.filterNot { it.id == id }
+                mcpServers = updated
+                val enc = OrchestratorCodec.encodeMcpServers(updated)
+                appPrefs.edit().putString("mcp_servers", enc).apply()
+                scope.launch {
+                    mcpBusy = true
+                    mcpStatus = NativeCore.discoverMcp(prefixDir.absolutePath, enc).output
+                    mcpBusy = false
+                }
+            },
+            onSyncMcp = {
+                if (!mcpBusy) {
+                    mcpBusy = true
+                    val enc = OrchestratorCodec.encodeMcpServers(mcpServers)
+                    scope.launch {
+                        mcpStatus = NativeCore.discoverMcp(prefixDir.absolutePath, enc).output
+                        mcpBusy = false
+                    }
+                }
             },
             onChangeCustomInstruction = { txtVal ->
                 customInstruction = txtVal
@@ -1899,60 +2232,181 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                 scope.launch {
                     GoogleAuthHelper.signOut(ctx)
                     account = null
+                    driveStatus = ""
                     Toast.makeText(ctx, "Conta Google desconectada.", Toast.LENGTH_SHORT).show()
                 }
             },
-            onStartGitHubDeviceFlow = {
-                devicePollJob?.cancel()
-                deviceFlowBusy = true
-                oauthStatus = "Solicitando codigo de dispositivo no GitHub..."
-                devicePollJob = scope.launch {
-                    val codeRes = OAuthManager.requestGitHubDeviceCode(vault)
-                    if (codeRes.isFailure) {
-                        deviceFlowBusy = false
-                        oauthStatus = codeRes.exceptionOrNull()?.message ?: "Falha ao conectar GitHub."
-                        Toast.makeText(ctx, oauthStatus, Toast.LENGTH_LONG).show()
-                        return@launch
+            onDriveBackup = { masterPass ->
+                runWithDriveToken { token ->
+                    driveStatus = "Enviando backup..."
+                    val payload = JSONObject()
+                        .put("version", 1)
+                        .put("updatedAt", System.currentTimeMillis())
+                        .put("active_provider", activeProvider.id)
+                        .put("active_model", activeModel)
+                        .put("custom_instruction", customInstruction)
+                        .put("skill_mode", skillMode.name)
+                        .put("cascade_queue", OrchestratorCodec.encodeCascade(cascadeList))
+                        .put("mcp_servers", OrchestratorCodec.encodeMcpServers(mcpServers))
+                        .put("sessions_json", HistoryStore.exportSessionsJson(ctx, account?.email))
+                    if (masterPass.isNotBlank()) {
+                        payload.put("vault_enc", GoogleDriveHelper.encryptVaultJson(vault.exportEnvJson(), masterPass))
                     }
-                    val dc = codeRes.getOrThrow()
-                    deviceCode = dc
-                    oauthStatus = "Aguardando voce autorizar o codigo ${dc.userCode} no navegador..."
-                    var waitSec = dc.intervalSec.coerceAtLeast(5)
-                    val deadline = System.currentTimeMillis() + dc.expiresInSec * 1000L
-                    while (System.currentTimeMillis() < deadline) {
-                        delay(waitSec * 1000L)
-                        when (val outcome = OAuthManager.pollGitHubDeviceToken(vault, dc.deviceCode)) {
-                            is DevicePollOutcome.Authorized -> {
-                                vaultKeys = vault.listKeys()
-                                deviceCode = null
-                                deviceFlowBusy = false
-                                oauthStatus = outcome.message
-                                Toast.makeText(ctx, outcome.message, Toast.LENGTH_LONG).show()
-                                return@launch
-                            }
-                            is DevicePollOutcome.Pending -> {
-                                if (outcome.extraWaitSec > 0) waitSec += outcome.extraWaitSec
-                            }
-                            is DevicePollOutcome.Failed -> {
-                                deviceCode = null
-                                deviceFlowBusy = false
-                                oauthStatus = outcome.error
-                                Toast.makeText(ctx, outcome.error, Toast.LENGTH_LONG).show()
-                                return@launch
-                            }
+                    GoogleDriveHelper.backupToAppData(token, payload.toString())
+                        .onSuccess { msg ->
+                            driveStatus = msg
+                            Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
                         }
-                    }
-                    deviceCode = null
-                    deviceFlowBusy = false
-                    oauthStatus = "Tempo do codigo expirado. Tente novamente."
+                        .onFailure { err ->
+                            driveStatus = err.message ?: "Falha no backup."
+                            Toast.makeText(ctx, driveStatus, Toast.LENGTH_LONG).show()
+                        }
                 }
             },
-            onCancelGitHubDeviceFlow = {
-                devicePollJob?.cancel()
-                devicePollJob = null
-                deviceCode = null
-                deviceFlowBusy = false
-                oauthStatus = "Conexao GitHub cancelada."
+            onDriveRestore = { masterPass ->
+                runWithDriveToken { token ->
+                    driveStatus = "Restaurando backup..."
+                    GoogleDriveHelper.restoreFromAppData(token)
+                        .onSuccess { raw ->
+                            val obj = JSONObject(raw)
+                            val provId = obj.optString("active_provider", activeProvider.id)
+                            val prov = AiProvider.fromId(provId)
+                            val mdl = obj.optString("active_model", activeModel).ifBlank { activeModel }
+                            val instr = obj.optString("custom_instruction", customInstruction)
+                            val modeName = obj.optString("skill_mode", skillMode.name)
+                            val nextMode = runCatching { SkillMode.valueOf(modeName) }.getOrDefault(skillMode)
+                            val nextCascade = OrchestratorCodec.decodeCascade(obj.optString("cascade_queue", ""))
+                            val nextMcp = OrchestratorCodec.decodeMcpServers(obj.optString("mcp_servers", ""))
+                            activeProvider = prov
+                            activeModel = mdl
+                            customInstruction = instr
+                            skillMode = nextMode
+                            cascadeList = nextCascade
+                            mcpServers = nextMcp
+                            appPrefs.edit()
+                                .putString("active_provider", prov.id)
+                                .putString("active_model", mdl)
+                                .putString("custom_instruction", instr)
+                                .putString("skill_mode", nextMode.name)
+                                .putString("cascade_queue", OrchestratorCodec.encodeCascade(nextCascade))
+                                .putString("mcp_servers", OrchestratorCodec.encodeMcpServers(nextMcp))
+                                .apply()
+                            val sessJson = obj.optString("sessions_json", "")
+                            if (sessJson.isNotBlank()) {
+                                savedSessions = HistoryStore.importSessionsJson(ctx, account?.email, sessJson)
+                            }
+                            var extraMsg = ""
+                            val vaultEnc = obj.optString("vault_enc", "")
+                            if (vaultEnc.isNotBlank()) {
+                                if (masterPass.isNotBlank()) {
+                                    GoogleDriveHelper.decryptVaultJson(vaultEnc, masterPass)
+                                        .onSuccess { plainVault ->
+                                            val kv = JSONObject(plainVault)
+                                            kv.keys().forEach { k -> vault.put(k, kv.optString(k, "")) }
+                                            vaultKeys = vault.listKeys()
+                                            extraMsg = " + chaves restauradas."
+                                        }
+                                        .onFailure { extraMsg = " (senha incorreta para chaves)." }
+                                } else {
+                                    extraMsg = " (informe a senha para restaurar chaves)."
+                                }
+                            }
+                            driveStatus = "Backup restaurado$extraMsg"
+                            Toast.makeText(ctx, driveStatus, Toast.LENGTH_LONG).show()
+                        }
+                        .onFailure { err ->
+                            driveStatus = err.message ?: "Falha ao restaurar."
+                            Toast.makeText(ctx, driveStatus, Toast.LENGTH_LONG).show()
+                        }
+                }
+            },
+            onDriveExportZip = {
+                runWithDriveToken { token ->
+                    driveStatus = "Compactando projeto..."
+                    val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault()).format(Date())
+                    val zipName = "ferrox_${stamp}.zip"
+                    val tmpZip = File(ctx.cacheDir, zipName)
+                    val zipRes = NativeCore.exportWorkspaceZip(internalWorkspace.absolutePath, tmpZip.absolutePath)
+                    if (!zipRes.ok || !tmpZip.exists()) {
+                        driveStatus = zipRes.output
+                        Toast.makeText(ctx, driveStatus, Toast.LENGTH_LONG).show()
+                        return@runWithDriveToken
+                    }
+                    driveStatus = "Enviando $zipName..."
+                    GoogleDriveHelper.uploadProjectZip(token, tmpZip, zipName)
+                        .onSuccess { msg ->
+                            driveStatus = msg
+                            Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+                        }
+                        .onFailure { err ->
+                            driveStatus = err.message ?: "Falha ao enviar ZIP."
+                            Toast.makeText(ctx, driveStatus, Toast.LENGTH_LONG).show()
+                        }
+                    runCatching { tmpZip.delete() }
+                }
+            },
+            onDriveListZips = {
+                runWithDriveToken { token ->
+                    driveStatus = "Listando backups..."
+                    GoogleDriveHelper.listProjectZips(token)
+                        .onSuccess { list ->
+                            driveZipList = list
+                            if (list.isEmpty()) {
+                                driveStatus = "Nenhum .zip encontrado no Drive."
+                                Toast.makeText(ctx, driveStatus, Toast.LENGTH_SHORT).show()
+                            } else {
+                                driveStatus = "${list.size} backup(s) encontrado(s)."
+                                showDriveZipDialog = true
+                            }
+                        }
+                        .onFailure { err ->
+                            driveStatus = err.message ?: "Falha ao listar ZIPs."
+                            Toast.makeText(ctx, driveStatus, Toast.LENGTH_LONG).show()
+                        }
+                }
+            },
+            onDriveExportDocs = {
+                runWithDriveToken { token ->
+                    driveStatus = "Exportando para Docs..."
+                    val stamp = SimpleDateFormat("dd-MM HH-mm", Locale.getDefault()).format(Date())
+                    val readmeFile = File(internalWorkspace, "README.md")
+                    val content = when {
+                        messages.isNotEmpty() -> messages.joinToString("\n\n") { "[${it.role.uppercase()}]\n${it.text}" }
+                        readmeFile.exists() -> readmeFile.readText(Charsets.UTF_8)
+                        else -> "Projeto Ferrox"
+                    }
+                    GoogleDriveHelper.exportAsGoogleDoc(token, "Ferrox $stamp", content)
+                        .onSuccess { url ->
+                            driveStatus = "Doc criado no Drive."
+                            runCatching {
+                                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            }
+                        }
+                        .onFailure { err ->
+                            driveStatus = err.message ?: "Falha ao exportar Docs."
+                            Toast.makeText(ctx, driveStatus, Toast.LENGTH_LONG).show()
+                        }
+                }
+            },
+            onDriveExportColab = {
+                runWithDriveToken { token ->
+                    driveStatus = "Exportando para Colab..."
+                    val code = editorDiskContent.ifBlank {
+                        "# Ferrox -> Google Colab\nprint('Hello from Ferrox!')"
+                    }
+                    val title = editorPath?.substringAfterLast('/')?.substringBeforeLast('.')?.ifBlank { "ferrox_notebook" } ?: "ferrox_notebook"
+                    GoogleDriveHelper.exportAsColabNotebook(token, title, code)
+                        .onSuccess { url ->
+                            driveStatus = "Notebook aberto no Colab."
+                            runCatching {
+                                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            }
+                        }
+                        .onFailure { err ->
+                            driveStatus = err.message ?: "Falha ao exportar Colab."
+                            Toast.makeText(ctx, driveStatus, Toast.LENGTH_LONG).show()
+                        }
+                }
             },
             onPkgUpdate = {
                 if (!pkgBusy) {
@@ -1973,6 +2427,47 @@ private fun FerroxRoot(internalWorkspace: File, prefixDir: File) {
                         onOpenTerms = { showTermsDialog = true },
             onOpenLicensesTab = { activeTab = Tab.ABOUT },
             onClose = { showSettingsOverlay = false }
+        )
+    }
+
+    if (showDriveZipDialog) {
+        AlertDialog(
+            onDismissRequest = { showDriveZipDialog = false },
+            containerColor = SurfaceBg,
+            title = { Text("Backups .zip no Drive", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    driveZipList.forEach { item ->
+                        OutlinedButton(
+                            onClick = {
+                                showDriveZipDialog = false
+                                runWithDriveToken { token ->
+                                    driveStatus = "Baixando ${item.name}..."
+                                    GoogleDriveHelper.downloadAndExtractZip(token, item.id, internalWorkspace)
+                                        .onSuccess { count ->
+                                            refreshFiles()
+                                            driveStatus = "$count arquivo(s) restaurado(s) de ${item.name}."
+                                            Toast.makeText(ctx, driveStatus, Toast.LENGTH_LONG).show()
+                                        }
+                                        .onFailure { err ->
+                                            driveStatus = err.message ?: "Falha ao restaurar ZIP."
+                                            Toast.makeText(ctx, driveStatus, Toast.LENGTH_LONG).show()
+                                        }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Text(item.name, color = TextPrimary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${item.modifiedTime} · ${(item.sizeBytes / 1024).coerceAtLeast(1)} KB", color = TextSecondary, fontSize = 10.sp)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDriveZipDialog = false }) { Text("Fechar", color = TextSecondary) }
+            }
         )
     }
 
